@@ -1,0 +1,514 @@
+import { ArrowLeft, ArrowRight, CloudSun, FlaskConical, Pencil, X } from "lucide-react";
+import type { FormEvent, ReactNode } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { formatClock, formatDay, formatDuration } from "@/lib/time";
+import { cn } from "@/lib/utils";
+import {
+  RISK_LABEL,
+  RISK_LEVELS,
+  type Checkpoint,
+  type CheckpointSpacingMi,
+  type RiskLevel,
+  type RouteAnalysis,
+  type RouteOption,
+} from "@/planner";
+
+import { RiskBadge, RiskMark, RouteBadge } from "./risk-ui";
+
+const number = new Intl.NumberFormat("en-US");
+
+function ViewHeading({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+      <h2 className="min-w-0 truncate text-base font-semibold tracking-tight">{children}</h2>
+      {aside}
+    </div>
+  );
+}
+
+function EditTripButton({ onClick }: { onClick: () => void }) {
+  return (
+    <Button type="button" variant="ghost" size="sm" onClick={onClick} className="shrink-0 text-primary">
+      <Pencil aria-hidden />
+      Edit trip
+    </Button>
+  );
+}
+
+function BackButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="-ml-1 inline-flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 text-sm font-medium text-primary hover:underline focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
+      <ArrowLeft aria-hidden className="size-4" />
+      {children}
+    </button>
+  );
+}
+
+/* ───────────────────────── 1. Trip Planner ───────────────────────── */
+
+export interface TripForm {
+  origin: string;
+  destination: string;
+  date: string;
+  time: string;
+  cargoWeightLb: string;
+  spacing: CheckpointSpacingMi;
+}
+
+const SPACING_OPTIONS: CheckpointSpacingMi[] = [10, 25, 50];
+
+export function PlannerView({
+  form,
+  onChange,
+  onSubmit,
+  onUseSample,
+  error,
+  pending,
+}: {
+  form: TripForm;
+  onChange: (patch: Partial<TripForm>) => void;
+  onSubmit: () => void;
+  onUseSample: () => void;
+  error: string | null;
+  pending: boolean;
+}) {
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    onSubmit();
+  };
+  return (
+    <form onSubmit={submit} className="space-y-3.5" aria-labelledby="planner-heading">
+      <h2 id="planner-heading" className="text-base font-semibold tracking-tight">
+        Trip Planner
+      </h2>
+      <div className="space-y-1.5">
+        <Label htmlFor="trip-origin">From</Label>
+        <Input
+          id="trip-origin"
+          required
+          autoComplete="off"
+          value={form.origin}
+          onChange={(e) => onChange({ origin: e.target.value })}
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="trip-destination">To</Label>
+        <Input
+          id="trip-destination"
+          required
+          autoComplete="off"
+          value={form.destination}
+          onChange={(e) => onChange({ destination: e.target.value })}
+        />
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div className="min-w-0 space-y-1.5">
+          <Label htmlFor="trip-date">Departure date</Label>
+          <Input
+            id="trip-date"
+            type="date"
+            required
+            value={form.date}
+            onChange={(e) => onChange({ date: e.target.value })}
+          />
+        </div>
+        <div className="min-w-0 space-y-1.5">
+          <Label htmlFor="trip-time">Departure time (CT)</Label>
+          <Input
+            id="trip-time"
+            type="time"
+            required
+            value={form.time}
+            onChange={(e) => onChange({ time: e.target.value })}
+          />
+        </div>
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="trip-cargo">Cargo weight (lb)</Label>
+        <Input
+          id="trip-cargo"
+          type="number"
+          inputMode="numeric"
+          min={1}
+          step={1}
+          required
+          value={form.cargoWeightLb}
+          onChange={(e) => onChange({ cargoWeightLb: e.target.value })}
+        />
+      </div>
+      <fieldset className="space-y-1.5">
+        <legend className="text-sm leading-none font-medium">Checkpoint every</legend>
+        <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1">
+          {SPACING_OPTIONS.map((miles) => (
+            <label key={miles} className="cursor-pointer">
+              <input
+                type="radio"
+                name="trip-spacing"
+                value={miles}
+                checked={form.spacing === miles}
+                onChange={() => onChange({ spacing: miles })}
+                className="peer sr-only"
+              />
+              <span className="block rounded-md py-1.5 text-center text-sm font-medium text-muted-foreground peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-xs peer-focus-visible:ring-3 peer-focus-visible:ring-ring/50">
+                {miles} miles
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {error ? (
+        <div role="alert" className="space-y-2 rounded-lg border border-no-travel/25 bg-no-travel-soft p-3 text-sm">
+          <p>{error}</p>
+          <Button type="button" variant="outline" size="sm" onClick={onUseSample}>
+            Use sample trip
+          </Button>
+        </div>
+      ) : null}
+      <Button type="submit" className="w-full" disabled={pending}>
+        {pending ? "Analyzing…" : "Analyze routes"}
+      </Button>
+    </form>
+  );
+}
+
+/* ───────────────────────── 2. Dispatch Briefing ───────────────────────── */
+
+function SevereSummary({ route }: { route: RouteOption }) {
+  if (route.noTravel) {
+    return (
+      <span className="inline-flex items-center gap-1 font-semibold text-no-travel">
+        <X aria-hidden className="size-4" strokeWidth={3.25} />
+        No Travel
+      </span>
+    );
+  }
+  return <span>{route.severeMiles} Severe mi</span>;
+}
+
+export function TripSummary({ analysis }: { analysis: RouteAnalysis }) {
+  const { trip, origin, destination } = analysis;
+  return (
+    <p className="text-xs text-muted-foreground">
+      {origin.name} to {destination.name} · {formatDay(trip.departureAt, origin.timeZone)},{" "}
+      {formatClock(trip.departureAt, origin.timeZone)} · {number.format(trip.cargoWeightLb)} lb · every{" "}
+      {trip.checkpointSpacingMi} mi
+    </p>
+  );
+}
+
+export function BriefingView({
+  analysis,
+  selectedRouteId,
+  onSelectRoute,
+  onOpenRoute,
+  onOpenWeather,
+  onEditTrip,
+}: {
+  analysis: RouteAnalysis;
+  selectedRouteId: string;
+  onSelectRoute: (routeId: string) => void;
+  onOpenRoute: () => void;
+  onOpenWeather: () => void;
+  onEditTrip: () => void;
+}) {
+  const selected = analysis.routes.find((r) => r.id === selectedRouteId);
+  return (
+    <div className="space-y-3">
+      <ViewHeading aside={<EditTripButton onClick={onEditTrip} />}>Dispatch Briefing</ViewHeading>
+      <TripSummary analysis={analysis} />
+      {analysis.simulated ? (
+        <p role="note" className="flex gap-2 rounded-lg bg-muted p-2.5 text-xs text-foreground">
+          <FlaskConical aria-hidden className="mt-px size-4 shrink-0 text-muted-foreground" />
+          <span>
+            <strong className="font-semibold">Simulated data.</strong> Routes, times and weather are
+            samples. Don't dispatch a real truck from this briefing.
+          </span>
+        </p>
+      ) : null}
+      <ul className="space-y-2" aria-label="Route options">
+        {analysis.routes.map((route) => {
+          const active = route.id === selectedRouteId;
+          return (
+            <li key={route.id}>
+              <button
+                type="button"
+                aria-pressed={active}
+                aria-label={`Route ${route.id} ${route.name}`}
+                onClick={() => onSelectRoute(route.id)}
+                className={cn(
+                  "grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-xl border p-3 text-left transition-colors focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50",
+                  active ? "border-primary bg-accent" : "border-border bg-card hover:bg-muted",
+                )}
+              >
+                <RouteBadge id={route.id} active={active} className="row-span-2 mt-0.5" />
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-sm font-semibold">{route.name}</span>
+                  {route.id === analysis.recommendedRouteId ? (
+                    <span className="shrink-0 rounded-full bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground">
+                      Recommended
+                    </span>
+                  ) : null}
+                </span>
+                <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-sm text-muted-foreground">
+                  <span className="font-medium text-foreground">{formatDuration(route.durationMin)}</span>
+                  <span>ETA {formatClock(route.arrivalAt, route.arrivalTimeZone)}</span>
+                  <SevereSummary route={route} />
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <section aria-labelledby="briefing-why" className="space-y-1.5">
+        <h3 id="briefing-why" className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          Why this order
+        </h3>
+        <p className="text-sm">{analysis.explanation.summary}</p>
+        <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
+          {analysis.explanation.points.map((point) => (
+            <li key={point}>{point}</li>
+          ))}
+        </ul>
+      </section>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+        <Button type="button" onClick={onOpenRoute} disabled={!selected} className="min-w-0">
+          <span className="truncate">Route {selectedRouteId} details</span>
+          <ArrowRight aria-hidden />
+        </Button>
+        <Button type="button" variant="outline" onClick={onOpenWeather}>
+          <CloudSun aria-hidden />
+          Weather
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/* ───────────────────────── 3. Route Detail ───────────────────────── */
+
+function Stat({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="truncate text-sm font-semibold">{children}</dd>
+    </div>
+  );
+}
+
+export function RouteView({
+  route,
+  onBack,
+  onOpenCheckpoint,
+  onEditTrip,
+}: {
+  route: RouteOption;
+  onBack: () => void;
+  onOpenCheckpoint: (mile: number) => void;
+  onEditTrip: () => void;
+}) {
+  const highest = route.checkpoints.find((c) => c.mile === route.highestRiskCheckpointMile);
+  return (
+    <div className="space-y-3">
+      <BackButton onClick={onBack}>Briefing</BackButton>
+      <ViewHeading aside={<EditTripButton onClick={onEditTrip} />}>
+        <span className="inline-flex items-center gap-2">
+          <RouteBadge id={route.id} active />
+          Route {route.id} · {route.name}
+        </span>
+      </ViewHeading>
+      <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl bg-muted p-3">
+        <Stat label="ETA">{formatClock(route.arrivalAt, route.arrivalTimeZone)}</Stat>
+        <Stat label="Duration">{formatDuration(route.durationMin)}</Stat>
+        <Stat label="Distance">{route.distanceMi} mi</Stat>
+        <Stat label="Exposure">
+          <SevereSummary route={route} />
+        </Stat>
+      </dl>
+      {highest ? (
+        <section
+          aria-labelledby="route-highest"
+          className={cn(
+            "space-y-1.5 rounded-xl border p-3",
+            highest.assessment.level === "no_travel" ? "border-no-travel/25 bg-no-travel-soft" : "border-border",
+          )}
+        >
+          <h3 id="route-highest" className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            Highest-risk checkpoint
+          </h3>
+          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+            Mile {highest.mile} · {formatClock(highest.arrivalAt, highest.timeZone)}
+            <RiskBadge level={highest.assessment.level} />
+          </div>
+          <p className="text-sm">{highest.assessment.decision}</p>
+          <Button type="button" variant="outline" size="sm" onClick={() => onOpenCheckpoint(highest.mile)}>
+            Open mile {highest.mile}
+          </Button>
+        </section>
+      ) : null}
+      <section aria-labelledby="route-checkpoints" className="space-y-1.5">
+        <h3 id="route-checkpoints" className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          Checkpoints in order
+        </h3>
+        <ol className="divide-y divide-border rounded-xl border border-border">
+          {route.checkpoints.map((checkpoint) => (
+            <li key={checkpoint.id}>
+              <button
+                type="button"
+                onClick={() => onOpenCheckpoint(checkpoint.mile)}
+                className="grid w-full cursor-pointer grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50"
+              >
+                <span className="font-semibold">Mile {checkpoint.mile}</span>
+                <span className="truncate text-muted-foreground">
+                  {formatClock(checkpoint.arrivalAt, checkpoint.timeZone)}
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                  <RiskMark level={checkpoint.assessment.level} />
+                  {RISK_LABEL[checkpoint.assessment.level]}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ol>
+      </section>
+    </div>
+  );
+}
+
+/* ───────────────────────── 4. Checkpoint Detail ───────────────────────── */
+
+const reading = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+
+export function CheckpointView({
+  route,
+  checkpoint,
+  onBack,
+  onEditTrip,
+}: {
+  route: RouteOption;
+  checkpoint: Checkpoint;
+  onBack: () => void;
+  onEditTrip: () => void;
+}) {
+  const { weather, assessment } = checkpoint;
+  return (
+    <div className="space-y-3">
+      <BackButton onClick={onBack}>Route {route.id}</BackButton>
+      <ViewHeading aside={<EditTripButton onClick={onEditTrip} />}>
+        Checkpoint · Mile {checkpoint.mile}
+      </ViewHeading>
+      <p className="text-sm text-muted-foreground">
+        Route {route.id} {route.name} · arrives{" "}
+        <span className="font-medium text-foreground">{formatClock(checkpoint.arrivalAt, checkpoint.timeZone)}</span>
+        , {formatDay(checkpoint.arrivalAt, checkpoint.timeZone)}
+      </p>
+      <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl bg-muted p-3">
+        <Stat label="Sustained wind">{reading.format(weather.windMph)} mph</Stat>
+        <Stat label="Rain">{reading.format(weather.rainInPerHr)} in/hr</Stat>
+        <Stat label="Snowfall">{reading.format(weather.snowInPerHr)} in/hr</Stat>
+        <Stat label="Cargo">{number.format(checkpoint.cargoWeightLb)} lb</Stat>
+      </dl>
+      <section
+        aria-labelledby="checkpoint-decision"
+        className={cn(
+          "space-y-1.5 rounded-xl border p-3",
+          assessment.level === "no_travel" ? "border-no-travel/25 bg-no-travel-soft" : "border-border",
+        )}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h3 id="checkpoint-decision" className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            Decision
+          </h3>
+          <RiskBadge level={assessment.level} />
+        </div>
+        <p className="text-sm font-semibold">{assessment.decision}</p>
+        <p className="text-sm text-muted-foreground">{assessment.reason}</p>
+      </section>
+    </div>
+  );
+}
+
+/* ───────────────────────── 5. Corridor Weather ───────────────────────── */
+
+export function WeatherView({
+  analysis,
+  hour,
+  maxHour,
+  onHourChange,
+  counts,
+  loading,
+  onBack,
+}: {
+  analysis: RouteAnalysis;
+  hour: number;
+  maxHour: number;
+  onHourChange: (hour: number) => void;
+  counts: Record<RiskLevel, number> | null;
+  loading: boolean;
+  onBack: () => void;
+}) {
+  const zone = analysis.origin.timeZone;
+  const at = new Date(Date.parse(analysis.trip.departureAt) + hour * 3_600_000).toISOString();
+  return (
+    <div className="space-y-3">
+      <BackButton onClick={onBack}>Briefing</BackButton>
+      <ViewHeading>Corridor Weather</ViewHeading>
+      <div className="space-y-1.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <Label htmlFor="weather-hour">Hours after departure</Label>
+          <output htmlFor="weather-hour" className="text-sm font-semibold tabular-nums">
+            +{hour} h
+          </output>
+        </div>
+        <input
+          id="weather-hour"
+          type="range"
+          min={0}
+          max={maxHour}
+          step={1}
+          value={hour}
+          onChange={(e) => onHourChange(Number(e.target.value))}
+          className="h-6 w-full cursor-pointer accent-primary"
+        />
+        <div aria-hidden className="flex justify-between text-[11px] text-muted-foreground tabular-nums">
+          <span>0</span>
+          <span>12</span>
+          <span>24</span>
+          <span>36</span>
+          <span>{maxHour}</span>
+        </div>
+        <p className="text-sm text-muted-foreground">
+          Showing {formatDay(at, zone)}, {formatClock(at, zone)}
+        </p>
+      </div>
+      <section aria-labelledby="weather-legend" className="space-y-1.5">
+        <h3 id="weather-legend" className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          Legend
+        </h3>
+        <ul className="divide-y divide-border rounded-xl border border-border text-sm">
+          {RISK_LEVELS.map((level) => (
+            <li key={level} className="flex items-center gap-2 px-3 py-1.5">
+              <span className="flex size-4 items-center justify-center">
+                <RiskMark level={level} className={level === "no_travel" ? undefined : "size-3 rounded-[3px]"} />
+              </span>
+              <span className="flex-1 font-medium">{RISK_LABEL[level]}</span>
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {loading || !counts ? "…" : `${counts[level]} cells`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <p className="text-xs text-muted-foreground">
+        The slider only previews simulated weather near the routes. Route ranking stays as analyzed for your
+        submitted trip.
+      </p>
+    </div>
+  );
+}
