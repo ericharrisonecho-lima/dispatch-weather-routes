@@ -1,0 +1,62 @@
+import json
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from math import isfinite
+
+from django.core.cache import cache
+from django.http import JsonResponse
+from django.views.decorators.http import require_POST
+
+from .analysis import analyze, corridor
+from .providers import PlannerFailure
+
+
+def parse_trip(request):
+    error = PlannerFailure("Enter both locations, a departure with a time zone, a nonnegative cargo weight, and valid checkpoint spacing.",
+                           "invalid_trip", 400)
+    try:
+        if len(request.body) > 4096:
+            raise error
+        raw = json.loads(request.body)
+        departure = datetime.fromisoformat(raw["departureAt"])
+        origin, destination = raw["origin"].strip(), raw["destination"].strip()
+        cargo, interval = raw["cargoWeightLb"], raw["checkpointSpacingMi"]
+        if (not departure.tzinfo or not 0 < len(origin) <= 160 or not 0 < len(destination) <= 160
+            or type(cargo) not in (int, float) or not isfinite(cargo) or cargo < 0
+            or type(interval) is not int or interval not in (10, 25, 50)):
+            raise error
+        departure = departure.astimezone(timezone.utc)
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        raise error from None
+    now = datetime.now(timezone.utc)
+    if not now - timedelta(minutes=5) <= departure <= now + timedelta(days=13):
+        raise PlannerFailure("Choose a departure between now and 13 days ahead so the forecast covers the trip.", "invalid_trip", 422)
+    return {"origin": origin, "destination": destination, "departureAt": departure.isoformat(),
+            "cargoWeightLb": cargo, "checkpointSpacingMi": interval}, departure
+
+
+def planner_response(request, with_corridor):
+    try:
+        trip, departure = parse_trip(request)
+        key = "dispatch-trip:" + sha256(json.dumps(trip, sort_keys=True).encode()).hexdigest()
+        result = cache.get(key)
+        if result is None:
+            result = analyze(trip, departure)
+            cache.set(key, result, timeout=900)
+        if with_corridor:
+            result = cache.get_or_set(key + ":corridor", lambda: corridor(result, departure), timeout=900)
+        return JsonResponse(result)
+    except PlannerFailure as exc:
+        return JsonResponse({"code": exc.code, "message": str(exc)}, status=exc.status)
+    except (KeyError, TypeError, ValueError, IndexError, StopIteration):
+        return JsonResponse({"code": "unavailable", "message": "A provider returned unexpected routing or forecast data."}, status=502)
+
+
+@require_POST
+def route_analyses(request):
+    return planner_response(request, with_corridor=False)
+
+
+@require_POST
+def corridor_weather(request):
+    return planner_response(request, with_corridor=True)

@@ -1,5 +1,6 @@
 asgiref==3.13.0
 Django==5.2.20
 django-cors-headers==4.9.0
+flexpolyline==0.1.0
 gunicorn==26.2.0
 sqlparse==0.6.1
