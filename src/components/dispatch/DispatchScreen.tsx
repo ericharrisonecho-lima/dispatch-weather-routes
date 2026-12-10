@@ -16,7 +16,14 @@ import {
 } from "@/planner";
 
 import type { MapCell } from "./MapCanvas";
-import { BriefingView, CheckpointView, PlannerView, RouteView, WeatherView, type TripForm } from "./views";
+import {
+  BriefingView,
+  CheckpointView,
+  PlannerView,
+  RouteView,
+  WeatherView,
+  type TripForm,
+} from "./views";
 
 // MapLibre needs the browser, so it loads on the client only.
 const MapCanvas = lazy(() => import("./MapCanvas"));
@@ -31,9 +38,22 @@ const SAMPLE_TRIP: TripForm = {
   destination: "Indianapolis, IN",
   date: "2026-12-11",
   time: "08:00",
+  timeZone: DEPARTURE_ZONE,
   cargoWeightLb: "32000",
   spacing: 25,
 };
+
+function exampleTrip(): TripForm {
+  if (planner.mode === "sample") return SAMPLE_TRIP;
+  const tomorrow = new Date(Date.now() + 86_400_000);
+  const date = new Intl.DateTimeFormat("en-CA", {
+    timeZone: DEPARTURE_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(tomorrow);
+  return { ...SAMPLE_TRIP, date };
+}
 
 const TABS: { view: View; label: string }[] = [
   { view: "planner", label: "Trip" },
@@ -45,6 +65,10 @@ const TABS: { view: View; label: string }[] = [
 export function DispatchScreen() {
   const [view, setView] = useState<View>("planner");
   const [form, setForm] = useState<TripForm>(SAMPLE_TRIP);
+  useEffect(() => {
+    if (planner.mode === "live")
+      setForm((value) => (value === SAMPLE_TRIP ? exampleTrip() : value));
+  }, []);
   const [formError, setFormError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<RouteAnalysis | null>(null);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
@@ -56,7 +80,7 @@ export function DispatchScreen() {
     mutationFn: (trip: TripRequest) => planner.analyzeRoutes(trip),
     onSuccess: (result) => {
       setAnalysis(result);
-      setSelectedRouteId(result.recommendedRouteId);
+      setSelectedRouteId(result.recommendedRouteId ?? result.routes[0]?.id ?? null);
       setCheckpointMile(null);
       setWeatherHour(0);
       setFormError(null);
@@ -64,7 +88,9 @@ export function DispatchScreen() {
     },
     onError: (error) => {
       setFormError(
-        error instanceof PlannerError ? error.message : "Routes couldn't be analyzed. Please try again.",
+        error instanceof PlannerError
+          ? error.message
+          : "Routes couldn't be analyzed. Please try again.",
       );
     },
   });
@@ -72,19 +98,21 @@ export function DispatchScreen() {
   // Fetched once per submitted trip; the hour slider then reads it locally.
   const submittedTrip = analysis?.trip ?? null;
   const corridor = useQuery({
-    queryKey: ["corridor-weather", submittedTrip],
+    queryKey: ["corridor-weather", analyze.submittedAt, submittedTrip],
     queryFn: () => {
       if (!submittedTrip) throw new PlannerError("invalid_trip", "Analyze a trip first.");
       return planner.getCorridorWeather(submittedTrip);
     },
     enabled: submittedTrip !== null && view === "weather",
     staleTime: Infinity,
+    retry: false,
   });
 
   const routes = analysis?.routes ?? [];
   const selectedRoute = routes.find((r) => r.id === selectedRouteId) ?? null;
-  const selectedCheckpoint = selectedRoute?.checkpoints.find((c) => c.mile === checkpointMile) ?? null;
-  const showCheckpoints = view === "route" || view === "checkpoint";
+  const selectedCheckpoint =
+    selectedRoute?.checkpoints.find((c) => c.mile === checkpointMile) ?? null;
+  const showCheckpoints = view === "briefing" || view === "route" || view === "checkpoint";
 
   const cells = useMemo<MapCell[] | null>(() => {
     if (view !== "weather" || !corridor.data) return null;
@@ -97,20 +125,23 @@ export function DispatchScreen() {
 
   const cellCounts = useMemo(() => {
     if (!cells) return null;
-    const counts = Object.fromEntries(RISK_LEVELS.map((level) => [level, 0])) as Record<RiskLevel, number>;
+    const counts = Object.fromEntries(RISK_LEVELS.map((level) => [level, 0])) as Record<
+      RiskLevel,
+      number
+    >;
     for (const cell of cells) counts[cell.level] += 1;
     return counts;
   }, [cells]);
 
   const submitTrip = () => {
-    const departureAt = zonedToUtcIso(form.date, form.time, DEPARTURE_ZONE);
+    const departureAt = zonedToUtcIso(form.date, form.time, form.timeZone);
     const cargoWeightLb = Number(form.cargoWeightLb);
     if (!departureAt) {
       setFormError("Enter a valid departure date and time.");
       return;
     }
-    if (!Number.isFinite(cargoWeightLb) || cargoWeightLb <= 0) {
-      setFormError("Enter a cargo weight above 0 lb.");
+    if (!form.cargoWeightLb.trim() || !Number.isFinite(cargoWeightLb) || cargoWeightLb < 0) {
+      setFormError("Enter a cargo weight of 0 lb or more.");
       return;
     }
     analyze.mutate({
@@ -156,7 +187,9 @@ export function DispatchScreen() {
             routes={routes}
             selectedRouteId={selectedRouteId}
             onSelectRoute={selectRoute}
-            checkpoints={showCheckpoints && selectedRoute ? selectedRoute.checkpoints : NO_CHECKPOINTS}
+            checkpoints={
+              showCheckpoints && selectedRoute ? selectedRoute.checkpoints : NO_CHECKPOINTS
+            }
             selectedCheckpointMile={checkpointMile}
             onSelectCheckpoint={openCheckpoint}
             cells={cells}
@@ -191,7 +224,11 @@ export function DispatchScreen() {
           onClick={() => setSheetExpanded((open) => !open)}
           className="flex h-7 w-full shrink-0 cursor-pointer items-center justify-center rounded-t-3xl text-muted-foreground focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 md:hidden"
         >
-          {sheetExpanded ? <ChevronDown aria-hidden className="size-5" /> : <ChevronUp aria-hidden className="size-5" />}
+          {sheetExpanded ? (
+            <ChevronDown aria-hidden className="size-5" />
+          ) : (
+            <ChevronUp aria-hidden className="size-5" />
+          )}
         </button>
         <nav aria-label="Views" className="shrink-0 px-3 pb-2 md:pt-3">
           <ul className="grid grid-cols-4 gap-1 rounded-lg bg-muted p-1">
@@ -207,7 +244,9 @@ export function DispatchScreen() {
                     onClick={() => goTo(tab.view)}
                     className={cn(
                       "w-full cursor-pointer rounded-md py-1.5 text-xs font-medium focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45",
-                      active ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                      active
+                        ? "bg-card text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
                     )}
                   >
                     {tab.label}
@@ -224,7 +263,7 @@ export function DispatchScreen() {
               onChange={(patch) => setForm((current) => ({ ...current, ...patch }))}
               onSubmit={submitTrip}
               onUseSample={() => {
-                setForm(SAMPLE_TRIP);
+                setForm(exampleTrip());
                 setFormError(null);
               }}
               error={formError}
@@ -246,7 +285,9 @@ export function DispatchScreen() {
               maxHour={corridor.data?.maxHour ?? 48}
               onHourChange={setWeatherHour}
               counts={cellCounts}
-              loading={corridor.isPending}
+              loading={corridor.isFetching}
+              error={corridor.error?.message ?? null}
+              onRetry={() => void corridor.refetch()}
               onBack={() => goTo("briefing")}
             />
           ) : view === "checkpoint" && selectedCheckpoint ? (

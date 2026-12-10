@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { formatClock, formatDuration, zonedToUtcIso } from "@/lib/time";
-import { PlannerError, assessRisk, planner, type TripRequest } from "@/planner";
+import { PlannerError, assessRisk, type TripRequest } from "@/planner";
+import { mockPlannerAdapter as planner } from "@/planner/mock-adapter";
 
 const sampleTrip: TripRequest = {
   origin: "St. Louis, MO",
@@ -65,12 +66,12 @@ describe("sample trip analysis", () => {
   });
 
   it("rejects cities outside the sample corridor with a useful message", async () => {
-    await expect(planner.analyzeRoutes({ ...sampleTrip, destination: "Chicago, IL" })).rejects.toThrow(
-      PlannerError,
-    );
-    await expect(planner.analyzeRoutes({ ...sampleTrip, destination: "Chicago, IL" })).rejects.toThrow(
-      /Sample mode only covers St\. Louis, MO to Indianapolis, IN/,
-    );
+    await expect(
+      planner.analyzeRoutes({ ...sampleTrip, destination: "Chicago, IL" }),
+    ).rejects.toThrow(PlannerError);
+    await expect(
+      planner.analyzeRoutes({ ...sampleTrip, destination: "Chicago, IL" }),
+    ).rejects.toThrow(/Sample mode only covers St\. Louis, MO to Indianapolis, IN/);
   });
 
   it("gives every corridor cell a level for hours 0 to 48", async () => {

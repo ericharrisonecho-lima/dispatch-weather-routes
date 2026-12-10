@@ -66,6 +66,8 @@ export interface RouteOption {
   arrivalAt: string;
   arrivalTimeZone: string;
   severeMiles: number;
+  highMiles?: number;
+  truckRestriction?: boolean;
   noTravel: boolean;
   geometry: LngLat[];
   /** Where to place this route's name badge on the map. */
@@ -82,7 +84,7 @@ export interface RouteAnalysis {
   destination: Place;
   /** Routes in ranked order, best first. */
   routes: RouteOption[];
-  recommendedRouteId: string;
+  recommendedRouteId: string | null;
   explanation: { summary: string; points: string[] };
   /** True when routes and weather are simulated rather than live. */
   simulated: boolean;

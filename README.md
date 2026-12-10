@@ -28,3 +28,29 @@ cd <repository-name>
 npm i
 npm run dev
 ```
+
+## Live routing API
+
+Django runs from `backend/` on Render. Set `HERE_API_KEY` in the backend
+environment. For local Django development, also set `DJANGO_SECRET_KEY` to a
+local development value and use `CORS_ALLOWED_ORIGINS` for the frontend origin.
+
+```sh
+cd backend
+python -m pip install -r requirements.txt
+python manage.py test planner
+python manage.py runserver
+```
+
+The frontend uses the deployed Render API by default. For local Django, set
+`VITE_PLANNER_API_URL=http://localhost:8000` before starting Vite. Set
+`VITE_PLANNER_MODE=sample` to run the original simulated prototype.
+
+Django asks HERE for up to three truck routes and samples the road geometry at
+the selected spacing. Passage times use HERE span durations where available.
+Cargo weight applies to weather risk. Vehicle dimensions and gross vehicle
+weight are outside the input model. Forecast wind is interpolated between hours.
+Rain and snow use the forecast interval covering each passage time. Shared
+internal rain and snowfall thresholds go to the higher band. Miles and average
+risk are estimated between checkpoints. Unavailable forecasts produce an error.
+The corridor overlay samples a grid of up to 100 cells across 49 hourly positions.

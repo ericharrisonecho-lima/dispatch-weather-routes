@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import {
   RISK_LABEL,
   RISK_LEVELS,
+  planner,
   type Checkpoint,
   type CheckpointSpacingMi,
   type RiskLevel,
@@ -31,7 +32,13 @@ function ViewHeading({ children, aside }: { children: ReactNode; aside?: ReactNo
 
 function EditTripButton({ onClick }: { onClick: () => void }) {
   return (
-    <Button type="button" variant="ghost" size="sm" onClick={onClick} className="shrink-0 text-primary">
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      onClick={onClick}
+      className="shrink-0 text-primary"
+    >
       <Pencil aria-hidden />
       Edit trip
     </Button>
@@ -58,9 +65,19 @@ export interface TripForm {
   destination: string;
   date: string;
   time: string;
+  timeZone: string;
   cargoWeightLb: string;
   spacing: CheckpointSpacingMi;
 }
+
+const DEPARTURE_ZONES = [
+  ["America/New_York", "Eastern"],
+  ["America/Chicago", "Central"],
+  ["America/Denver", "Mountain"],
+  ["America/Phoenix", "Arizona"],
+  ["America/Los_Angeles", "Pacific"],
+  ["UTC", "UTC"],
+] as const;
 
 const SPACING_OPTIONS: CheckpointSpacingMi[] = [10, 25, 50];
 
@@ -120,7 +137,9 @@ export function PlannerView({
           />
         </div>
         <div className="min-w-0 space-y-1.5">
-          <Label htmlFor="trip-time">Departure time (CT)</Label>
+          <Label htmlFor="trip-time">
+            Departure time{planner.mode === "sample" ? " (CT)" : ""}
+          </Label>
           <Input
             id="trip-time"
             type="time"
@@ -130,13 +149,30 @@ export function PlannerView({
           />
         </div>
       </div>
+      {planner.mode === "live" ? (
+        <div className="space-y-1.5">
+          <Label htmlFor="trip-zone">Departure time zone</Label>
+          <select
+            id="trip-zone"
+            value={form.timeZone}
+            onChange={(event) => onChange({ timeZone: event.target.value })}
+            className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
+          >
+            {DEPARTURE_ZONES.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
       <div className="space-y-1.5">
         <Label htmlFor="trip-cargo">Cargo weight (lb)</Label>
         <Input
           id="trip-cargo"
           type="number"
           inputMode="numeric"
-          min={1}
+          min={planner.mode === "live" ? 0 : 1}
           step={1}
           required
           value={form.cargoWeightLb}
@@ -164,10 +200,13 @@ export function PlannerView({
         </div>
       </fieldset>
       {error ? (
-        <div role="alert" className="space-y-2 rounded-lg border border-no-travel/25 bg-no-travel-soft p-3 text-sm">
+        <div
+          role="alert"
+          className="space-y-2 rounded-lg border border-no-travel/25 bg-no-travel-soft p-3 text-sm"
+        >
           <p>{error}</p>
           <Button type="button" variant="outline" size="sm" onClick={onUseSample}>
-            Use sample trip
+            {planner.mode === "sample" ? "Use sample trip" : "Use example trip"}
           </Button>
         </div>
       ) : null}
@@ -181,6 +220,7 @@ export function PlannerView({
 /* ───────────────────────── 2. Dispatch Briefing ───────────────────────── */
 
 function SevereSummary({ route }: { route: RouteOption }) {
+  if (route.truckRestriction) return <span className="text-no-travel">Truck restriction</span>;
   if (route.noTravel) {
     return (
       <span className="inline-flex items-center gap-1 font-semibold text-no-travel">
@@ -189,7 +229,12 @@ function SevereSummary({ route }: { route: RouteOption }) {
       </span>
     );
   }
-  return <span>{route.severeMiles} Severe mi</span>;
+  return (
+    <span>
+      {route.severeMiles} Severe mi
+      {route.highMiles !== undefined ? ` · ${route.highMiles} High mi` : ""}
+    </span>
+  );
 }
 
 export function TripSummary({ analysis }: { analysis: RouteAnalysis }) {
@@ -197,8 +242,8 @@ export function TripSummary({ analysis }: { analysis: RouteAnalysis }) {
   return (
     <p className="text-xs text-muted-foreground">
       {origin.name} to {destination.name} · {formatDay(trip.departureAt, origin.timeZone)},{" "}
-      {formatClock(trip.departureAt, origin.timeZone)} · {number.format(trip.cargoWeightLb)} lb · every{" "}
-      {trip.checkpointSpacingMi} mi
+      {formatClock(trip.departureAt, origin.timeZone)} · {number.format(trip.cargoWeightLb)} lb ·
+      every {trip.checkpointSpacingMi} mi
     </p>
   );
 }
@@ -257,8 +302,11 @@ export function BriefingView({
                   ) : null}
                 </span>
                 <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-sm text-muted-foreground">
-                  <span className="font-medium text-foreground">{formatDuration(route.durationMin)}</span>
+                  <span className="font-medium text-foreground">
+                    {formatDuration(route.durationMin)}
+                  </span>
                   <span>ETA {formatClock(route.arrivalAt, route.arrivalTimeZone)}</span>
+                  <span>{reading.format(route.distanceMi)} mi</span>
                   <SevereSummary route={route} />
                 </span>
               </button>
@@ -267,7 +315,10 @@ export function BriefingView({
         })}
       </ul>
       <section aria-labelledby="briefing-why" className="space-y-1.5">
-        <h3 id="briefing-why" className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+        <h3
+          id="briefing-why"
+          className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+        >
           Why this order
         </h3>
         <p className="text-sm">{analysis.explanation.summary}</p>
@@ -326,7 +377,7 @@ export function RouteView({
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl bg-muted p-3">
         <Stat label="ETA">{formatClock(route.arrivalAt, route.arrivalTimeZone)}</Stat>
         <Stat label="Duration">{formatDuration(route.durationMin)}</Stat>
-        <Stat label="Distance">{route.distanceMi} mi</Stat>
+        <Stat label="Distance">{reading.format(route.distanceMi)} mi</Stat>
         <Stat label="Exposure">
           <SevereSummary route={route} />
         </Stat>
@@ -336,24 +387,37 @@ export function RouteView({
           aria-labelledby="route-highest"
           className={cn(
             "space-y-1.5 rounded-xl border p-3",
-            highest.assessment.level === "no_travel" ? "border-no-travel/25 bg-no-travel-soft" : "border-border",
+            highest.assessment.level === "no_travel"
+              ? "border-no-travel/25 bg-no-travel-soft"
+              : "border-border",
           )}
         >
-          <h3 id="route-highest" className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          <h3
+            id="route-highest"
+            className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+          >
             Highest-risk checkpoint
           </h3>
           <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-            Mile {highest.mile} · {formatClock(highest.arrivalAt, highest.timeZone)}
+            Mile {reading.format(highest.mile)} · {formatClock(highest.arrivalAt, highest.timeZone)}
             <RiskBadge level={highest.assessment.level} />
           </div>
           <p className="text-sm">{highest.assessment.decision}</p>
-          <Button type="button" variant="outline" size="sm" onClick={() => onOpenCheckpoint(highest.mile)}>
-            Open mile {highest.mile}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenCheckpoint(highest.mile)}
+          >
+            Open mile {reading.format(highest.mile)}
           </Button>
         </section>
       ) : null}
       <section aria-labelledby="route-checkpoints" className="space-y-1.5">
-        <h3 id="route-checkpoints" className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+        <h3
+          id="route-checkpoints"
+          className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+        >
           Checkpoints in order
         </h3>
         <ol className="divide-y divide-border rounded-xl border border-border">
@@ -364,7 +428,7 @@ export function RouteView({
                 onClick={() => onOpenCheckpoint(checkpoint.mile)}
                 className="grid w-full cursor-pointer grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50"
               >
-                <span className="font-semibold">Mile {checkpoint.mile}</span>
+                <span className="font-semibold">Mile {reading.format(checkpoint.mile)}</span>
                 <span className="truncate text-muted-foreground">
                   {formatClock(checkpoint.arrivalAt, checkpoint.timeZone)}
                 </span>
@@ -401,11 +465,13 @@ export function CheckpointView({
     <div className="space-y-3">
       <BackButton onClick={onBack}>Route {route.id}</BackButton>
       <ViewHeading aside={<EditTripButton onClick={onEditTrip} />}>
-        Checkpoint · Mile {checkpoint.mile}
+        Checkpoint · Mile {reading.format(checkpoint.mile)}
       </ViewHeading>
       <p className="text-sm text-muted-foreground">
         Route {route.id} {route.name} · arrives{" "}
-        <span className="font-medium text-foreground">{formatClock(checkpoint.arrivalAt, checkpoint.timeZone)}</span>
+        <span className="font-medium text-foreground">
+          {formatClock(checkpoint.arrivalAt, checkpoint.timeZone)}
+        </span>
         , {formatDay(checkpoint.arrivalAt, checkpoint.timeZone)}
       </p>
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl bg-muted p-3">
@@ -418,11 +484,16 @@ export function CheckpointView({
         aria-labelledby="checkpoint-decision"
         className={cn(
           "space-y-1.5 rounded-xl border p-3",
-          assessment.level === "no_travel" ? "border-no-travel/25 bg-no-travel-soft" : "border-border",
+          assessment.level === "no_travel"
+            ? "border-no-travel/25 bg-no-travel-soft"
+            : "border-border",
         )}
       >
         <div className="flex items-center justify-between gap-2">
-          <h3 id="checkpoint-decision" className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          <h3
+            id="checkpoint-decision"
+            className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+          >
             Decision
           </h3>
           <RiskBadge level={assessment.level} />
@@ -443,6 +514,8 @@ export function WeatherView({
   onHourChange,
   counts,
   loading,
+  error,
+  onRetry,
   onBack,
 }: {
   analysis: RouteAnalysis;
@@ -451,6 +524,8 @@ export function WeatherView({
   onHourChange: (hour: number) => void;
   counts: Record<RiskLevel, number> | null;
   loading: boolean;
+  error: string | null;
+  onRetry: () => void;
   onBack: () => void;
 }) {
   const zone = analysis.origin.timeZone;
@@ -459,6 +534,14 @@ export function WeatherView({
     <div className="space-y-3">
       <BackButton onClick={onBack}>Briefing</BackButton>
       <ViewHeading>Corridor Weather</ViewHeading>
+      {error ? (
+        <div role="alert" className="space-y-2 rounded-lg border border-border p-2 text-sm">
+          <p>{error}</p>
+          <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+            Retry forecast
+          </Button>
+        </div>
+      ) : null}
       <div className="space-y-1.5">
         <div className="flex items-baseline justify-between gap-2">
           <Label htmlFor="weather-hour">Hours after departure</Label>
@@ -476,7 +559,10 @@ export function WeatherView({
           onChange={(e) => onHourChange(Number(e.target.value))}
           className="h-6 w-full cursor-pointer accent-primary"
         />
-        <div aria-hidden className="flex justify-between text-[11px] text-muted-foreground tabular-nums">
+        <div
+          aria-hidden
+          className="flex justify-between text-[11px] text-muted-foreground tabular-nums"
+        >
           <span>0</span>
           <span>12</span>
           <span>24</span>
@@ -488,14 +574,20 @@ export function WeatherView({
         </p>
       </div>
       <section aria-labelledby="weather-legend" className="space-y-1.5">
-        <h3 id="weather-legend" className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+        <h3
+          id="weather-legend"
+          className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+        >
           Legend
         </h3>
         <ul className="divide-y divide-border rounded-xl border border-border text-sm">
           {RISK_LEVELS.map((level) => (
             <li key={level} className="flex items-center gap-2 px-3 py-1.5">
               <span className="flex size-4 items-center justify-center">
-                <RiskMark level={level} className={level === "no_travel" ? undefined : "size-3 rounded-[3px]"} />
+                <RiskMark
+                  level={level}
+                  className={level === "no_travel" ? undefined : "size-3 rounded-[3px]"}
+                />
               </span>
               <span className="flex-1 font-medium">{RISK_LABEL[level]}</span>
               <span className="text-xs text-muted-foreground tabular-nums">
@@ -506,8 +598,10 @@ export function WeatherView({
         </ul>
       </section>
       <p className="text-xs text-muted-foreground">
-        The slider only previews simulated weather near the routes. Route ranking stays as analyzed for your
-        submitted trip.
+        {analysis.simulated
+          ? "Simulated corridor weather."
+          : "Open-Meteo forecast for the selected hour."}{" "}
+        Route rankings use weather at each checkpoint’s ETA.
       </p>
     </div>
   );

@@ -3,6 +3,10 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const ZONE_LABEL: Record<string, string> = {
   "America/Chicago": "CT",
   "America/Indiana/Indianapolis": "ET",
+  "America/New_York": "ET",
+  "America/Denver": "MT",
+  "America/Phoenix": "MST",
+  "America/Los_Angeles": "PT",
 };
 
 export function zoneLabel(timeZone: string): string {
