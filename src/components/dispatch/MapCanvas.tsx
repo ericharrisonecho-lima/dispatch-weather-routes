@@ -1,5 +1,6 @@
 import { Minus, Plus } from "lucide-react";
 import {
+  AJAXError,
   AttributionControl,
   LngLatBounds,
   Map as MapLibreMap,
@@ -224,6 +225,7 @@ export default function MapCanvas({
   const mapRef = useRef<MapLibreMap | null>(null);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [basemapFailed, setBasemapFailed] = useState(false);
   const handlers = useRef({ onSelectRoute, onSelectCheckpoint });
   handlers.current = { onSelectRoute, onSelectCheckpoint };
 
@@ -250,6 +252,26 @@ export default function MapCanvas({
     }
     map.touchZoomRotate.disableRotation();
     map.addControl(new AttributionControl({ compact: true }), "top-right");
+    let usingFallback = false;
+    map.on("error", ({ error }) => {
+      if (usingFallback || !(error instanceof AJAXError) || error.url !== BASEMAP_STYLE) return;
+      usingFallback = true;
+      setBasemapFailed(true);
+      map.setStyle(
+        {
+          version: 8,
+          sources: {},
+          layers: [
+            {
+              id: "background",
+              type: "background",
+              paint: { "background-color": MAP_COLORS.land },
+            },
+          ],
+        },
+        { diff: false },
+      );
+    });
     map.on("load", () => {
       // Start with the map credit folded behind its (i) button so it never covers the header.
       const credit = container.querySelector(".maplibregl-ctrl-attrib");
@@ -393,6 +415,14 @@ export default function MapCanvas({
     <div className="absolute inset-0 bg-map">
       {/* MapLibre sets position: relative on its container, so size it with h/w, not inset. */}
       <div ref={containerRef} className="h-full w-full" data-testid="map" data-ready={ready} />
+      {basemapFailed && !failed ? (
+        <p
+          role="status"
+          className="absolute top-16 left-3 rounded-lg bg-card p-2 text-xs shadow-panel md:left-auto md:right-4"
+        >
+          Basemap unavailable
+        </p>
+      ) : null}
       {failed ? (
         <p className="absolute inset-x-4 top-20 mx-auto max-w-sm rounded-lg bg-card p-3 text-center text-sm text-muted-foreground shadow-panel">
           The map couldn't start in this browser. Trip details still work in the panel.
