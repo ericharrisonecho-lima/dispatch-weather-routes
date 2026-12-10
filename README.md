@@ -1,14 +1,22 @@
-# Welcome to your Lovable project
+# Dispatch Weather Routes
+
+Initialize a React + TypeScript frontend called Dispatch for a weather-aware truck routing assessment. One map-first screen with five working views. Match the style of a quiet navigation app: ivory road basemap, blue rivers, subtle parks, crisp small road and city labels, charcoal Inter typography, cobalt primary actions, maroon X for No Travel. Small top-left Dispatch compass wordmark. On desktop a compact white floating panel near bottom left and zoom controls bottom right; on mobile a rounded expandable bottom sheet and a visible map. No landing page or dashboard. 
+1. Trip Planner: From St. Louis, MO, To Indianapolis, IN, Dec 11 2026 8:00 AM CT, 32,000 lb; checkpoint choice 10/25/50 miles (default 25). Analyze routes.
+2. Dispatch Briefing: distinct selectable routes, three cards and an explanation. Sample B via Champaign 5h20m ETA 2:20 PM ET 0 Severe mi, A I-70 direct 4h10m ETA 1:10 PM ET 25 Severe mi, C via Bloomington 5h40m ETA 2:40 PM ET No Travel. Warn about simulated data. Use different symbols for endpoints and route names.
+3. Route Detail: selecting a card highlights that route. Show ETA, duration, checkpoints in order, highest-risk checkpoint action.
+4. Checkpoint Detail: show mile, arrival time, wind/rain/snow/cargo and decision; Route C mile 175 10:45 AM CT has 46 mph sustained wind, 0.04 in/hr rain, 0 snowfall. Wind 45 to <55 mph and cargo strictly above 30,000 lb triggers No Travel. Return to route, allow editing trip.
+5. Corridor Weather: map overlay of colored cells near the routes, legend Low/Moderate/High/Severe/No Travel, 0–48 hourly slider from departure; scrub updates locally and does not change submitted trip ranking. 
+Use typed local fixture data and a small clear sample-data indicator. Unsupported cities in sample mode should show a useful message. Keep the same map instance, labels/buttons accessible, form and sheet functional at phone + desktop widths. Centralize API access in a planner module with data types and an explicit mock adapter so an external Django REST API can replace it. Keep the React scaffold at repository root. Initialization only. Do not provision Supabase, Lovable Cloud backend, AI agents, accounts, secret keys or paid APIs, or publish. Keep demo decisions deterministic, no analytics or extra product features. Check build and navigation.
 
 This project was built with [Lovable](https://lovable.dev).
 
 ## Build with Lovable
 
-Open your project in the [Lovable editor](https://lovable.dev) and keep building.
+Continue developing this project in the [Lovable editor](https://lovable.dev/projects/fa26a81d-a88c-460d-b6f1-f9b07ab7462d).
 
 - **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: connect the project to GitHub and every change made in Lovable is committed straight to your repository.
-- **Full ownership**: this code is yours. Push to your repository and your changes sync back into Lovable, ready for your next prompt.
+- **Stay in sync**: every change made in Lovable is committed straight to this repository.
+- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
 
 ## Development
 
@@ -20,10 +28,3 @@ cd <repository-name>
 npm i
 npm run dev
 ```
-
-## Built with
-
-- TanStack Start
-- TypeScript
-- React
-- Tailwind CSS
