@@ -2,11 +2,16 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
 from django.core.cache import cache
+
+
+WEATHER_COOLDOWN_KEY = "dispatch-open-meteo-cooldown"
 
 
 class PlannerFailure(Exception):
@@ -16,16 +21,45 @@ class PlannerFailure(Exception):
         self.status = status
 
 
+def weather_rate_limit():
+    return PlannerFailure(
+        "The weather provider is rate-limited. Wait a minute, then select Analyze routes again.",
+        "weather_rate_limited",
+        429,
+    )
+
+
 def request_json(url, params, provider):
-    try:
-        with urlopen(f"{url}?{urlencode(params, doseq=True)}", timeout=7) as response:
-            return json.load(response)
-    except HTTPError as exc:
-        # Never log request URLs: HERE authenticates with a query parameter.
-        reason = "rejected credentials or app permissions" if exc.code in (401, 403) else "request failed"
-        raise PlannerFailure(f"{provider} {reason} (HTTP {exc.code}).") from None
-    except (URLError, TimeoutError, ValueError):
-        raise PlannerFailure(f"{provider} could not return data. Try again shortly.") from None
+    weather = provider == "Open-Meteo"
+    request_url = f"{url}?{urlencode(params, doseq=True)}"
+    for attempt in range(2):
+        if weather and cache.get(WEATHER_COOLDOWN_KEY):
+            raise weather_rate_limit()
+        try:
+            with urlopen(request_url, timeout=7) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            if weather and exc.code == 429:
+                retry_after = exc.headers.get("Retry-After", "")
+                # Accept a short provider-specified delay. A longer limit must
+                # be honored across requests rather than retried in a loop.
+                seconds = int(retry_after) if retry_after.isdigit() and len(retry_after) <= 8 else None
+                has_date_retry = bool(retry_after and seconds is None)
+                if attempt == 0 and not has_date_retry and (seconds is None or seconds <= 2):
+                    sleep(max(1, seconds or 1))
+                    continue
+                if has_date_retry:
+                    try:
+                        seconds = int((parsedate_to_datetime(retry_after) - datetime.now(timezone.utc)).total_seconds())
+                    except (ValueError, TypeError, OverflowError):
+                        seconds = None
+                cache.set(WEATHER_COOLDOWN_KEY, True, timeout=max(60, seconds or 0))
+                raise weather_rate_limit() from None
+            # Never log request URLs: HERE authenticates with a query parameter.
+            reason = "rejected credentials or app permissions" if exc.code in (401, 403) else "request failed"
+            raise PlannerFailure(f"{provider} {reason} (HTTP {exc.code}).") from None
+        except (URLError, TimeoutError, ValueError):
+            raise PlannerFailure(f"{provider} could not return data. Try again shortly.") from None
 
 
 def here(url, params):
@@ -80,9 +114,13 @@ def forecasts(points, until):
         raise PlannerFailure("Choose an earlier departure so Open-Meteo can cover the whole forecast.", "invalid_trip", 422)
     day_count = max(days, 2)
     unique = list(dict.fromkeys(map(weather_point, points)))
-    keys = {point: f"dispatch-forecast:{today}:{day_count}:{point}" for point in unique}
+    keys = {(lng, lat): f"dispatch-forecast:{lng:.3f}:{lat:.3f}" for lng, lat in unique}
     found = cache.get_many(keys.values())
-    missing = [point for point in unique if keys[point] not in found]
+    missing = [
+        point for point in unique
+        if keys[point] not in found
+        or found[keys[point]]["hourly"]["time"][-1] < until.timestamp()
+    ]
 
     def fetch(batch):
         data = request_json("https://api.open-meteo.com/v1/forecast", {
@@ -100,9 +138,11 @@ def forecasts(points, until):
             raise PlannerFailure("Open-Meteo returned incomplete forecast data.")
         return {keys[point]: item for point, item in zip(batch, results)}
 
-    if missing:
-        with ThreadPoolExecutor(max_workers=8) as executor:
-            for items in executor.map(fetch, [missing[i:i + 32] for i in range(0, len(missing), 32)]):
-                found.update(items)
-                cache.set_many(items, timeout=900)
+    batches = [missing[i:i + 32] for i in range(0, len(missing), 32)]
+    if batches:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            for i in range(0, len(batches), 2):
+                for items in executor.map(fetch, batches[i:i + 2]):
+                    found.update(items)
+                    cache.set_many(items, timeout=1800)
     return {point: found[key] for point, key in keys.items()}
