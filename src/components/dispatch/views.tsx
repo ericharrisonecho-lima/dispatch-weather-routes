@@ -634,12 +634,14 @@ export function MapWeatherLegend({
   analysis,
   corridor,
   hour,
+  windOnly,
   onArrival,
   onCorridor,
 }: {
   analysis: RouteAnalysis;
   corridor: boolean;
   hour: number;
+  windOnly: boolean;
   onArrival: () => void;
   onCorridor: () => void;
 }) {
@@ -681,6 +683,9 @@ export function MapWeatherLegend({
             : "At each checkpoint ETA"}
         </p>
       </div>
+      {corridor && windOnly ? (
+        <p className="text-[11px] font-semibold">NWS · wind risk only</p>
+      ) : null}
       <ul className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5" aria-label="Risk levels">
         {RISK_LEVELS.map((level) => (
           <li key={level} className="inline-flex items-center gap-1 text-[10px] font-medium">
@@ -699,6 +704,8 @@ export function WeatherView({
   maxHour,
   onHourChange,
   counts,
+  windOnly,
+  missingCells,
   loading,
   error,
   onRetry,
@@ -709,6 +716,8 @@ export function WeatherView({
   maxHour: number;
   onHourChange: (hour: number) => void;
   counts: Record<RiskLevel, number> | null;
+  windOnly: boolean;
+  missingCells: number;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -724,72 +733,93 @@ export function WeatherView({
         </p>
       ) : null}
       {error ? (
-        <div role="alert" className="space-y-2 rounded-lg border border-border p-2 text-sm">
+        <div
+          role={counts ? "status" : "alert"}
+          className="space-y-2 rounded-lg border border-border p-2 text-sm"
+        >
           <p>{error}</p>
-          <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+          <Button type="button" variant="outline" size="sm" onClick={onRetry} disabled={loading}>
             Retry forecast
           </Button>
         </div>
       ) : null}
-      <div className="space-y-1.5">
-        <div className="flex items-baseline justify-between gap-2">
-          <Label htmlFor="weather-hour">Hours after departure</Label>
-          <output htmlFor="weather-hour" className="text-sm font-semibold tabular-nums">
-            +{hour} h
-          </output>
-        </div>
-        <input
-          id="weather-hour"
-          type="range"
-          min={0}
-          max={maxHour}
-          step={1}
-          value={hour}
-          disabled={!counts}
-          onChange={(e) => onHourChange(Number(e.target.value))}
-          className="h-6 w-full cursor-pointer accent-primary"
-        />
-        <div
-          aria-hidden
-          className="flex justify-between text-[11px] text-muted-foreground tabular-nums"
-        >
-          <span>0</span>
-          <span>12</span>
-          <span>24</span>
-          <span>36</span>
-          <span>{maxHour}</span>
-        </div>
-      </div>
-      <section aria-labelledby="weather-legend" className="space-y-1.5">
-        <h3
-          id="weather-legend"
-          className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
-        >
-          Forecast coverage
-        </h3>
-        <ul className="divide-y divide-border rounded-xl border border-border text-sm">
-          {RISK_LEVELS.map((level) => (
-            <li key={level} className="flex items-center gap-2 px-3 py-1.5">
-              <span className="flex size-4 items-center justify-center">
-                <RiskMark
-                  level={level}
-                  className={level === "no_travel" ? undefined : "size-3 rounded-[3px]"}
-                />
-              </span>
-              <span className="flex-1 font-medium">{RISK_LABEL[level]}</span>
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {loading || !counts ? "…" : `${counts[level]} cells`}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </section>
-      <p className="text-xs text-muted-foreground">
-        {analysis.simulated
-          ? "Simulated corridor weather."
-          : "Open-Meteo forecast for the selected hour."}{" "}
-        Route rankings use weather at each checkpoint’s ETA.
-      </p>
+      {windOnly ? (
+        <p className="rounded-lg bg-muted p-2.5 text-sm">
+          Showing wind risk from the National Weather Service. Rain and snow risk are unavailable in
+          this view.
+        </p>
+      ) : null}
+      {counts ? (
+        <>
+          <div className="space-y-1.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <Label htmlFor="weather-hour">Hours after departure</Label>
+              <output htmlFor="weather-hour" className="text-sm font-semibold tabular-nums">
+                +{hour} h
+              </output>
+            </div>
+            <input
+              id="weather-hour"
+              type="range"
+              min={0}
+              max={maxHour}
+              step={1}
+              value={hour}
+              disabled={!counts}
+              onChange={(e) => onHourChange(Number(e.target.value))}
+              className="h-6 w-full cursor-pointer accent-primary"
+            />
+            <div
+              aria-hidden
+              className="flex justify-between text-[11px] text-muted-foreground tabular-nums"
+            >
+              <span>0</span>
+              <span>12</span>
+              <span>24</span>
+              <span>36</span>
+              <span>{maxHour}</span>
+            </div>
+          </div>
+          <section aria-labelledby="weather-legend" className="space-y-1.5">
+            <h3
+              id="weather-legend"
+              className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+            >
+              Forecast coverage
+            </h3>
+            {missingCells > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                {missingCells} {missingCells === 1 ? "cell has" : "cells have"} no forecast for this
+                hour.
+              </p>
+            ) : null}
+            <ul className="divide-y divide-border rounded-xl border border-border text-sm">
+              {RISK_LEVELS.map((level) => (
+                <li key={level} className="flex items-center gap-2 px-3 py-1.5">
+                  <span className="flex size-4 items-center justify-center">
+                    <RiskMark
+                      level={level}
+                      className={level === "no_travel" ? undefined : "size-3 rounded-[3px]"}
+                    />
+                  </span>
+                  <span className="flex-1 font-medium">{RISK_LABEL[level]}</span>
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {loading || !counts ? "…" : `${counts[level]} cells`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+          <p className="text-xs text-muted-foreground">
+            {analysis.simulated
+              ? "Simulated corridor weather."
+              : windOnly
+                ? "NWS hourly wind forecast."
+                : "Open-Meteo forecast for the selected hour."}{" "}
+            Route rankings use weather at each checkpoint’s ETA.
+          </p>
+        </>
+      ) : null}
     </div>
   );
 }

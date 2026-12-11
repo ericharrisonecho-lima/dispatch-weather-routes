@@ -23,7 +23,7 @@ class PlannerFailure(Exception):
 
 def weather_rate_limit():
     return PlannerFailure(
-        "The weather provider is rate-limited. Wait a minute, then select Analyze routes again.",
+        "The weather provider is rate-limited. Try the forecast again shortly.",
         "weather_rate_limited",
         429,
     )

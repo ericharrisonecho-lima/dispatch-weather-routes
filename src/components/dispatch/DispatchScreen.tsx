@@ -141,11 +141,10 @@ export function DispatchScreen() {
 
   const cells = useMemo<MapCell[] | null>(() => {
     if (view !== "weather" || !corridor.data) return null;
-    return corridor.data.cells.map((cell) => ({
-      id: cell.id,
-      bounds: cell.bounds,
-      level: cell.hourly[weatherHour] ?? "low",
-    }));
+    return corridor.data.cells.flatMap((cell) => {
+      const level = cell.hourly[weatherHour];
+      return level ? [{ id: cell.id, bounds: cell.bounds, level }] : [];
+    });
   }, [view, corridor.data, weatherHour]);
 
   const cellCounts = useMemo(() => {
@@ -253,6 +252,7 @@ export function DispatchScreen() {
           analysis={analysis}
           corridor={view === "weather"}
           hour={weatherHour}
+          windOnly={corridor.data?.source === "nws_wind"}
           onArrival={() => goTo("route")}
           onCorridor={() => goTo("weather")}
         />
@@ -358,6 +358,8 @@ export function DispatchScreen() {
               maxHour={corridor.data?.maxHour ?? 48}
               onHourChange={setWeatherHour}
               counts={cellCounts}
+              windOnly={corridor.data?.source === "nws_wind"}
+              missingCells={corridor.data ? corridor.data.cells.length - (cells?.length ?? 0) : 0}
               loading={corridor.isFetching}
               error={corridor.error?.message ?? null}
               onRetry={() => void corridor.refetch()}

@@ -100,10 +100,11 @@ export interface CorridorCell {
   /** [west, south, east, north] */
   bounds: readonly [number, number, number, number];
   /** Risk level per hour offset from departure; index 0 is the departure hour. */
-  hourly: RiskLevel[];
+  hourly: (RiskLevel | null)[];
 }
 
 export interface CorridorWeather {
+  source?: "open_meteo" | "nws_wind" | "demo";
   /** Last hour offset available (inclusive). */
   maxHour: number;
   cells: CorridorCell[];

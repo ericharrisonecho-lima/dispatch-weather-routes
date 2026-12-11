@@ -6,6 +6,7 @@ from math import ceil, floor
 from django.core.cache import cache
 
 from .demo import demo_forecasts, demo_plan
+from .nws import wind_forecasts
 
 from .providers import PlannerFailure, candidate_routes, forecasts, geocode, weather_point
 from .risk import LEVELS, assess, exposure, weather_at
@@ -194,10 +195,8 @@ def analyze(trip, departure):
     }
 
 
-def corridor(result, departure):
-    # Bounded forecast grid. Include cells adjoining the road and coarsen for long trips.
-    geometries = [route["geometry"] for route in result["routes"]]
-    step = 0.25
+def corridor_grid(geometries, step, limit):
+    # Include cells adjoining the road and coarsen for long trips.
     while True:
         grid = set()
         for geometry in geometries:
@@ -208,18 +207,48 @@ def corridor(result, departure):
                     for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
                         if -180 <= (x + dx) * step < 180 and -90 <= (y + dy) * step < 90:
                             grid.add((x + dx, y + dy))
-        if len(grid) <= 100:
-            break
+        if len(grid) <= limit:
+            cells = sorted(grid)
+            centers = [((x + 0.5) * step, (y + 0.5) * step) for x, y in cells]
+            return step, cells, centers
         step *= 2
-    centers = [((x + 0.5) * step, (y + 0.5) * step) for x, y in sorted(grid)]
-    until = departure + timedelta(hours=48)
-    simulated = result["trip"].get("demo", False)
-    data = demo_forecasts(centers, departure, until) if simulated else forecasts(centers, until)
+
+
+def corridor(result, departure):
+    geometries = [route["geometry"] for route in result["routes"]]
+    step, grid, centers = corridor_grid(geometries, 0.25, 100)
     times = [departure + timedelta(hours=i) for i in range(49)]
     cargo = result["trip"]["cargoWeightLb"]
-    cells = []
-    for (x, y), point in zip(sorted(grid), centers):
-        forecast = data[weather_point(point)]
-        cells.append({"id": f"{x}:{y}", "bounds": [x * step, y * step, (x + 1) * step, (y + 1) * step],
-                      "hourly": [assess(weather_at(forecast, instant), cargo)["level"] for instant in times]})
-    return {"maxHour": 48, "cells": cells, "simulated": simulated}
+    simulated = result["trip"].get("demo", False)
+    source = "demo" if simulated else "open_meteo"
+    try:
+        data = demo_forecasts(centers, departure, times[-1]) if simulated else forecasts(
+            centers, times[-1], allow_partial=True,
+        )
+    except PlannerFailure:
+        data = {}
+
+    def risk_at(point, instant):
+        try:
+            return assess(weather_at(data[weather_point(point)], instant), cargo)["level"]
+        except (PlannerFailure, KeyError, TypeError, ValueError, IndexError):
+            return None
+
+    hourly = [[risk_at(point, instant) for instant in times] for point in centers]
+    if not simulated and not any(risk is not None for levels in hourly for risk in levels):
+        # NWS uses a point lookup and forecast request per cell, so use a bounded, coarser grid.
+        step, grid, centers = corridor_grid(geometries, 0.75, 12)
+        hourly = wind_forecasts(centers, times, cargo)
+        source = "nws_wind"
+
+    if not any(risk is not None for levels in hourly for risk in levels):
+        raise PlannerFailure(
+            "Corridor forecast is temporarily unavailable. You can keep your routes and retry the forecast here.",
+            "forecast_unavailable",
+        )
+
+    cells = [
+        {"id": f"{x}:{y}", "bounds": [x * step, y * step, (x + 1) * step, (y + 1) * step], "hourly": levels}
+        for (x, y), levels in zip(grid, hourly)
+    ]
+    return {"maxHour": 48, "cells": cells, "simulated": simulated, "source": source}

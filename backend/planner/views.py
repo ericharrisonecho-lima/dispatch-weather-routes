@@ -45,9 +45,13 @@ def planner_response(request, stage):
         if stage == "roads":
             result = road_options(trip, departure)
         elif stage == "corridor":
-            result = cache.get_or_set(
-                key + ":corridor", lambda: corridor(road_options(trip, departure), departure), timeout=900,
-            )
+            corridor_key = key + ":corridor"
+            result = cache.get(corridor_key)
+            if result is None:
+                result = corridor(road_options(trip, departure), departure)
+                partial = any(None in cell["hourly"] for cell in result["cells"])
+                timeout = 120 if result["source"] == "nws_wind" or partial else 900
+                cache.set(corridor_key, result, timeout=timeout)
         else:
             result = cache.get(key)
             if result is None:
