@@ -19,5 +19,8 @@ CORS_ALLOWED_ORIGINS = [
     if origin.strip()
 ]
 if os.environ.get("RENDER_EXTERNAL_HOSTNAME"):
-    CORS_ALLOWED_ORIGINS.append("https://spotter-dispatch-routes.lovable.app")
+    CORS_ALLOWED_ORIGINS.extend([
+        "https://spotter-dispatch-routes.lovable.app",
+        "https://preview--spotter-dispatch-routes.lovable.app",
+    ])
 USE_TZ = True
