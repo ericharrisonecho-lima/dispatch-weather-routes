@@ -2,6 +2,8 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from functools import partial
+from time import monotonic
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -14,39 +16,42 @@ GRID_PATH = re.compile(r"https://api\.weather\.gov/gridpoints/[A-Z]{3}/-?\d+,-?\
 WIND_SPEED = re.compile(r"(\d+)\s*(?:to\s*(\d+)\s*)?mph", re.IGNORECASE)
 
 
-def _get(url):
+def _get(url, *, deadline=None):
     request = Request(url, headers={
         "Accept": "application/geo+json",
         "User-Agent": "Spotter Dispatch Assessment (spotter-dispatch-api.onrender.com)",
     })
-    with urlopen(request, timeout=7) as response:
+    timeout = 7 if deadline is None else min(7, deadline - monotonic())
+    if timeout <= 0:
+        raise TimeoutError
+    with urlopen(request, timeout=timeout) as response:
         return json.load(response)["properties"]
 
 
-def _periods(point):
+def _periods(point, *, deadline=None):
     lng, lat = point
     key = f"dispatch-nws-point:{lat:.4f}:{lng:.4f}"
     url = cache.get(key)
     if not url:
-        url = _get(f"{BASE_URL}/points/{lat:.4f},{lng:.4f}")["forecastHourly"]
+        url = _get(f"{BASE_URL}/points/{lat:.4f},{lng:.4f}", deadline=deadline)["forecastHourly"]
         if not isinstance(url, str) or not GRID_PATH.fullmatch(url):
             return []
         cache.set(key, url, timeout=86400)
     forecast_key = f"dispatch-nws-hourly:{url}"
     periods = cache.get(forecast_key)
     if periods is None:
-        periods = _get(f"{url}?units=us")["periods"]
+        periods = _get(f"{url}?units=us", deadline=deadline)["periods"]
         if periods:
             cache.set(forecast_key, periods, timeout=900)
     return periods
 
 
-def _window(point):
+def _window(point, *, deadline=None):
     try:
         return [
             (datetime.fromisoformat(period["startTime"]), datetime.fromisoformat(period["endTime"]),
              int(speed.group(2) or speed.group(1)))
-            for period in _periods(point)
+            for period in _periods(point, deadline=deadline)
             if (speed := WIND_SPEED.fullmatch(period.get("windSpeed") or ""))
         ]
     except (URLError, TimeoutError, OSError, TypeError, ValueError, KeyError):
@@ -57,9 +62,9 @@ def wind_at(window, instant):
     return next((mph for starts, ends, mph in window if starts <= instant < ends), None)
 
 
-def wind_windows(points):
+def wind_windows(points, *, deadline=None):
     with ThreadPoolExecutor(max_workers=12) as executor:
-        return dict(zip(points, executor.map(_window, points)))
+        return dict(zip(points, executor.map(partial(_window, deadline=deadline), points)))
 
 
 def wind_forecasts(points, times, cargo):
@@ -93,13 +98,18 @@ def _layer(grid, name, unit):
     return values
 
 
-def _grid_window(point):
+def _grid_reference_key(point):
+    lng, lat = point
+    return f"dispatch-nws-grid-point:{lat:.4f}:{lng:.4f}"
+
+
+def _grid_window(point, *, deadline):
     lng, lat = point
     try:
-        key = f"dispatch-nws-grid-point:{lat:.4f}:{lng:.4f}"
+        key = _grid_reference_key(point)
         reference = cache.get(key)
         if reference is None:
-            metadata = _get(f"{BASE_URL}/points/{lat:.4f},{lng:.4f}")
+            metadata = _get(f"{BASE_URL}/points/{lat:.4f},{lng:.4f}", deadline=deadline)
             url = metadata["forecastGridData"]
             if not isinstance(url, str) or not GRID_DATA_PATH.fullmatch(url):
                 return None
@@ -109,22 +119,61 @@ def _grid_window(point):
         key = f"dispatch-nws-grid:{url}"
         result = cache.get(key)
         if result is None:
-            grid = _get(url)
-            result = (
-                _layer(grid, "windSpeed", "wmoUnit:km_h-1"),
-                _layer(grid, "quantitativePrecipitation", "wmoUnit:mm"),
-                _layer(grid, "snowfallAmount", "wmoUnit:mm"),
-            )
-            if result[0]:
-                cache.set(key, result, timeout=900)
+            # Nearby requested coordinates can share a forecast grid. Only one
+            # worker should fetch an uncached grid at a time.
+            lock = key + ":fetch"
+            if not cache.add(lock, True, timeout=8):
+                return None
+            try:
+                result = cache.get(key)
+                if result is None:
+                    grid = _get(url, deadline=deadline)
+                    result = (
+                        _layer(grid, "windSpeed", "wmoUnit:km_h-1"),
+                        _layer(grid, "quantitativePrecipitation", "wmoUnit:mm"),
+                        _layer(grid, "snowfallAmount", "wmoUnit:mm"),
+                    )
+                    if result[0]:
+                        cache.set(key, result, timeout=900)
+            finally:
+                cache.delete(lock)
         return (*result, zone)
     except (URLError, TimeoutError, OSError, TypeError, ValueError, KeyError):
         return None
 
 
-def grid_windows(points):
-    with ThreadPoolExecutor(max_workers=12) as executor:
-        return dict(zip(points, executor.map(_grid_window, points)))
+def cached_grid_window(point):
+    reference = cache.get(_grid_reference_key(point))
+    if reference is None:
+        return None
+    url, zone = reference
+    grid = cache.get(f"dispatch-nws-grid:{url}")
+    return (*grid, zone) if grid is not None else None
+
+
+def grid_windows(points, *, deadline):
+    windows = {}
+    uncached = []
+    for point in dict.fromkeys(points):
+        window = cached_grid_window(point)
+        if window is None:
+            uncached.append(point)
+        else:
+            windows[point] = window
+
+    # Limit fresh lookups per analysis. Cached points don't consume this budget,
+    # so a retry can add coverage for later checkpoints on longer trips.
+    batch = uncached[:48]
+    if batch and monotonic() < deadline:
+        with ThreadPoolExecutor(max_workers=12) as executor:
+            lookups = executor.map(partial(_grid_window, deadline=deadline), batch)
+            for point, window in zip(batch, lookups):
+                if window is not None:
+                    windows[point] = window
+        for point in batch:
+            if point not in windows and (window := cached_grid_window(point)) is not None:
+                windows[point] = window
+    return windows
 
 
 def grid_reading(window, instant):

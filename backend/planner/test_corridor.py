@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from email.message import Message
 from urllib.error import HTTPError
 from unittest.mock import patch
@@ -8,7 +9,7 @@ from django.test import SimpleTestCase
 
 from .analysis import corridor
 from .demo import demo_plan
-from .nws import grid_reading, wind_forecasts
+from .nws import grid_reading, grid_windows, wind_forecasts
 from .providers import WEATHER_COOLDOWN_KEY, weather_point
 
 
@@ -78,3 +79,21 @@ class CorridorFallbackTests(SimpleTestCase):
                 self.assertEqual(reading["windMph"], 20)
                 self.assertIsNone(reading["rainInPerHr"])
                 self.assertIsNone(reading["snowInPerHr"])
+
+
+    def test_grid_budget_counts_fresh_lookups_and_reuses_cached_windows(self):
+        points = [(-90, 30 + i / 100) for i in range(60)]
+        cached = object()
+        with (patch("planner.nws.cached_grid_window", side_effect=lambda p: cached if p in points[:8] else None),
+              patch("planner.nws._grid_window", return_value=None) as lookup):
+            result = grid_windows(points, deadline=monotonic() + 5)
+        self.assertEqual(result, {p: cached for p in points[:8]})
+        self.assertEqual(lookup.call_count, 48)
+
+    def test_expired_grid_deadline_keeps_cached_readings(self):
+        point = (-90, 38)
+        with (patch("planner.nws.cached_grid_window", return_value="cached"),
+              patch("planner.nws._grid_window") as lookup):
+            result = grid_windows([point], deadline=monotonic() - 1)
+        self.assertEqual(result, {point: "cached"})
+        lookup.assert_not_called()

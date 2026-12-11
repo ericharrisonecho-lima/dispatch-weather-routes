@@ -1,7 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from itertools import zip_longest
 from math import ceil, cos, floor, radians
+from time import monotonic
 
 from django.core.cache import cache
 
@@ -160,6 +162,7 @@ def analyze(trip, departure):
     if len(points) > 1200:
         raise PlannerFailure("This trip exceeds the forecast sampling limit. Try wider checkpoint spacing.", "invalid_trip", 422)
     last_arrival = departure + timedelta(seconds=max(route.seconds[-1] for route in routes))
+    forecast_deadline = monotonic() + 22
     if simulated:
         data = demo_forecasts(points, departure, last_arrival)
     else:
@@ -190,28 +193,30 @@ def analyze(trip, departure):
                 checkpoint.pop("source")
                 checkpoint.update(weather=reading, assessment=assess(reading, cargo))
         checkpoints_by_route.append(checkpoints)
-        # Select exact checkpoints across the route, with shared endpoints deduplicated.
-        anchors = {}
-        if missing and not simulated and last_arrival <= datetime.now(timezone.utc) + timedelta(days=7):
-            for fraction in (0, 0.25, 0.5, 0.75, 1):
-                waypoint, instant = missing[round(fraction * (len(missing) - 1))]
+        # Start a bounded fallback with checkpoints across every route.
+        eligible_missing = []
+        if not simulated and last_arrival <= datetime.now(timezone.utc) + timedelta(days=7):
+            for waypoint, instant in missing:
                 lng, lat = waypoint["coordinates"]
                 if -125 <= lng <= -66 and 24 <= lat <= 50:
-                    anchors[waypoint["id"]] = (waypoint, instant)
-        fallback_by_route.append(anchors.values())
-        missing_by_route.append(missing if anchors else [])
+                    eligible_missing.append((waypoint, instant))
+        indices = {round(fraction * (len(eligible_missing) - 1))
+                   for fraction in (0, 0.25, 0.5, 0.75, 1)} if eligible_missing else set()
+        fallback_by_route.append([eligible_missing[index] for index in sorted(indices)])
+        missing_by_route.append(eligible_missing)
 
-    all_missing = list(dict.fromkeys(
-        weather_point(checkpoint["coordinates"])
-        for missing in missing_by_route for checkpoint, _ in missing
-    ))
-    # Use exact NWS grid locations for smaller trips. Long trips keep a bounded wind fallback.
-    grid = grid_windows(all_missing) if 0 < len(all_missing) <= 12 else {}
     anchors = list(dict.fromkeys(
         weather_point(checkpoint["coordinates"])
         for fallback in fallback_by_route for checkpoint, _ in fallback
     ))[:12]
-    windows = wind_windows(anchors) if anchors and not grid else {}
+    all_missing = [
+        weather_point(entry[0]["coordinates"])
+        for group in zip_longest(*missing_by_route) for entry in group if entry is not None
+    ]
+    grid = {}
+    if all_missing:
+        grid = grid_windows([*anchors, *all_missing], deadline=min(forecast_deadline, monotonic() + 14))
+    windows = wind_windows(anchors, deadline=forecast_deadline) if anchors and not grid else {}
 
     options, ranks = [], {}
     for i, (route, samples, checkpoints, fallback) in enumerate(zip(routes, sampled, checkpoints_by_route, missing_by_route if grid else fallback_by_route)):

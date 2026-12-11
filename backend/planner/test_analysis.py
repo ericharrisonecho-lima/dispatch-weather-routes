@@ -265,7 +265,7 @@ class AnalysisTests(SimpleTestCase):
         a = self.candidate([(38, -90), (38, -89.5), (38, -89)])
         b = self.candidate([(38, -90), (38.3, -89.5), (38, -89)])
 
-        def nws(points):
+        def nws(points, **kwargs):
             return {point: [(departure, departure + timedelta(hours=2), 46 if point[1] > 38.2 else 20)]
                     for point in points}
 
@@ -291,7 +291,7 @@ class AnalysisTests(SimpleTestCase):
         candidate = self.candidate([(34, -118), (39, -86)])
         candidate["sections"][0]["summary"] = {"length": 2069.68 * METERS_PER_MILE, "duration": 110_280}
 
-        def wind(points):
+        def wind(points, **kwargs):
             window = [(departure, departure + timedelta(days=2), 20)]
             return {point: window for point in points}
 
@@ -320,7 +320,7 @@ class AnalysisTests(SimpleTestCase):
         candidate = self.candidate([(38, -90), (38, -89)])
         start, end = departure - timedelta(hours=1), departure + timedelta(hours=2)
 
-        def windows(points):
+        def windows(points, **kwargs):
             return {point: ([(start, end, 32.18688)], [(start, end, 0)], [(start, end, 0)], "America/Chicago")
                     for point in points}
 
@@ -334,6 +334,34 @@ class AnalysisTests(SimpleTestCase):
         self.assertEqual(route["fullWeatherCount"], 3)
         self.assertEqual(route["arrivalTimeZone"], "America/Chicago")
         self.assertTrue(all(p["source"] == "nws_grid" for p in route["checkpoints"]))
+
+    def test_dense_trip_retains_full_grid_coverage_above_twelve_points(self):
+        departure = datetime.now(timezone.utc) + timedelta(hours=2)
+        raw = [
+            self.candidate([(38, -90), (lat, -89.5), (38, -89)])
+            for lat in (38, 38.2, 38.4)
+        ]
+        for candidate in raw:
+            candidate["sections"][0]["summary"]["length"] = 101 * METERS_PER_MILE
+        window = [(departure - timedelta(hours=1), departure + timedelta(hours=2), 0)]
+        points_by_spacing = []
+        for spacing in (10, 25, 50):
+            def windows(points, *, deadline):
+                unique = set(points)
+                points_by_spacing.append(len(unique))
+                return {point: (window, window, window, "America/Chicago") for point in unique}
+
+            with (patch("planner.analysis.geocode", side_effect=self.places()),
+                  patch("planner.analysis.candidate_routes", return_value=raw),
+                  patch("planner.analysis.forecasts", return_value={}),
+                  patch("planner.analysis.grid_windows", side_effect=windows),
+                  patch("planner.analysis.wind_windows") as wind):
+                result = analyze({**self.trip(departure), "checkpointSpacingMi": spacing}, departure)
+            self.assertEqual(result["recommendedRouteId"], "A")
+            self.assertTrue(all(route["fullWeatherCount"] == route["checkpointCount"] for route in result["routes"]))
+            wind.assert_not_called()
+        self.assertGreater(points_by_spacing[0], 12)
+        self.assertLessEqual(points_by_spacing[-1], 12)
 
     def test_overlap_dedup_accepts_short_deviations_but_keeps_real_alternatives(self):
         main = self.candidate([(38, -90), (38, -89)])

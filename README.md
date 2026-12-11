@@ -58,8 +58,9 @@ risk are estimated between checkpoints. The app keeps the checkpoint schedule
 when forecasts are unavailable and withholds a recommendation when eligible
 routes lack full weather coverage.
 
-For shorter US trips, the NWS fallback can score checkpoints where the forecast
-grid confirms zero precipitation and provides wind. Unresolved precipitation
+The US NWS grid fallback can score checkpoints where the forecast grid confirms
+zero precipitation and provides wind. Fresh lookups are bounded per analysis,
+and repeated requests can reuse cached grid data. Unresolved precipitation
 stays unavailable. Wind-only readings are labeled and can flag a No Travel
 condition, but they cannot establish route exposure totals. The corridor overlay
 samples up to 100 cells across 49 hourly positions, with a labeled NWS wind
