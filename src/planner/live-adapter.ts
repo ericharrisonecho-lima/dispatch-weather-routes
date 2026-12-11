@@ -41,6 +41,7 @@ async function post<T>(path: string, trip: TripRequest): Promise<T> {
 
 export const livePlannerAdapter: PlannerApi = {
   mode: "live",
+  getRoadOptions: (trip) => post<RouteAnalysis>("/api/route-options/", trip),
   analyzeRoutes: (trip) => post<RouteAnalysis>("/api/route-analyses/", trip),
   getCorridorWeather: (trip) => post<CorridorWeather>("/api/corridor-weather/", trip),
 };

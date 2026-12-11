@@ -9,8 +9,17 @@ const ZONE_LABEL: Record<string, string> = {
   "America/Los_Angeles": "PT",
 };
 
-export function zoneLabel(timeZone: string): string {
-  return ZONE_LABEL[timeZone] ?? timeZone;
+export function zoneLabel(timeZone: string, utcMs: number): string {
+  return (
+    ZONE_LABEL[timeZone] ??
+    new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      timeZoneName: "short",
+    })
+      .formatToParts(utcMs)
+      .find((part) => part.type === "timeZoneName")?.value ??
+    timeZone
+  );
 }
 
 interface WallClock {
@@ -48,7 +57,7 @@ function wallClock(utcMs: number, timeZone: string): WallClock {
 export function formatClock(iso: string, timeZone: string): string {
   const { hour, minute } = wallClock(Date.parse(iso), timeZone);
   const h12 = hour % 12 === 0 ? 12 : hour % 12;
-  return `${h12}:${String(minute).padStart(2, "0")} ${hour < 12 ? "AM" : "PM"} ${zoneLabel(timeZone)}`;
+  return `${h12}:${String(minute).padStart(2, "0")} ${hour < 12 ? "AM" : "PM"} ${zoneLabel(timeZone, Date.parse(iso))}`;
 }
 
 /** "Fri, Dec 11" */

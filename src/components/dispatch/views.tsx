@@ -280,6 +280,8 @@ export function BriefingView({
   onOpenRoute,
   onOpenWeather,
   onEditTrip,
+  checkingWeather,
+  onInspectCheckpoint,
   onRetryWeather,
   retrying,
   retryError,
@@ -290,12 +292,33 @@ export function BriefingView({
   onOpenRoute: () => void;
   onOpenWeather: () => void;
   onEditTrip: () => void;
+  checkingWeather: boolean;
+  onInspectCheckpoint: (id: string, mile: number) => void;
   onRetryWeather: () => void;
   retrying: boolean;
   retryError: string | null;
 }) {
   const selected = analysis.routes.find((r) => r.id === selectedRouteId);
-  const missingWeather = analysis.routes.some((route) => route.weatherUnavailable);
+  const missingWeather =
+    analysis.routes.some((route) => route.weatherUnavailable) ||
+    Boolean(retryError && !analysis.recommendedRouteId);
+  const best = analysis.routes.find((route) => route.id === analysis.recommendedRouteId);
+  const faster =
+    best &&
+    analysis.routes
+      .filter(
+        (route) =>
+          !route.noTravel && route.durationMin < best.durationMin && route.severeMiles != null,
+      )
+      .sort((a, b) => a.durationMin - b.durationMin)[0];
+  const avoided = (faster?.severeMiles ?? 0) - (best?.severeMiles ?? 0);
+  const tradeoff =
+    best && faster && avoided > 0
+      ? { minutes: best.durationMin - faster.durationMin, avoided, faster }
+      : null;
+  const evidence = tradeoff?.faster.checkpoints.find(
+    (point) => point.assessment.level === "severe",
+  );
   return (
     <div className="space-y-3">
       <ViewHeading aside={<EditTripButton onClick={onEditTrip} />}>Dispatch Briefing</ViewHeading>
@@ -317,7 +340,12 @@ export function BriefingView({
         {analysis.routes.length} {analysis.simulated ? "sample" : "truck"}{" "}
         {analysis.routes.length === 1 ? "route" : "routes"} available
       </p>
-      {missingWeather ? (
+      {checkingWeather ? (
+        <p role="status" className="rounded-lg bg-muted p-3 text-sm">
+          Checking weather…
+        </p>
+      ) : null}
+      {missingWeather && !checkingWeather ? (
         <div
           role="status"
           className="space-y-2 rounded-lg border border-border bg-muted p-3 text-sm"
@@ -365,8 +393,10 @@ export function BriefingView({
                   </span>
                   <span>ETA {formatClock(route.arrivalAt, route.arrivalTimeZone)}</span>
                   <span>{reading.format(route.distanceMi)} mi</span>
-                  <SevereSummary route={route} />
-                  {route.weatherUnavailable && (route.noTravel || route.truckRestriction) ? (
+                  {checkingWeather ? null : <SevereSummary route={route} />}
+                  {!checkingWeather &&
+                  route.weatherUnavailable &&
+                  (route.noTravel || route.truckRestriction) ? (
                     <span>Weather unavailable</span>
                   ) : null}
                 </span>
@@ -375,26 +405,50 @@ export function BriefingView({
           );
         })}
       </ul>
-      <section aria-labelledby="briefing-why" className="space-y-1.5">
-        <h3
-          id="briefing-why"
-          className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
-        >
-          Why this order
-        </h3>
-        <p className="text-sm">{analysis.explanation.summary}</p>
-        <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
-          {analysis.explanation.points.map((point) => (
-            <li key={point}>{point}</li>
-          ))}
-        </ul>
-      </section>
+      {!checkingWeather ? (
+        <section aria-labelledby="briefing-why" className="space-y-1.5">
+          <h3
+            id="briefing-why"
+            className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+          >
+            Why this order
+          </h3>
+          {tradeoff ? (
+            <p className="text-sm font-semibold">
+              Route {best?.id} adds {tradeoff.minutes} min and avoids{" "}
+              {reading.format(tradeoff.avoided)} Severe mi vs Route {tradeoff.faster.id}.
+            </p>
+          ) : null}
+          {tradeoff && evidence ? (
+            <button
+              type="button"
+              className="text-sm font-medium text-primary underline"
+              onClick={() => onInspectCheckpoint(tradeoff.faster.id, evidence.mile)}
+            >
+              See Route {tradeoff.faster.id} forecast at mile {reading.format(evidence.mile)}
+            </button>
+          ) : null}
+          <p className="text-sm">
+            {analysis.explanation.summary || "No recommendation available."}
+          </p>
+          <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
+            {analysis.explanation.points.map((point) => (
+              <li key={point}>{point}</li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
-        <Button type="button" onClick={onOpenRoute} disabled={!selected} className="min-w-0">
+        <Button
+          type="button"
+          onClick={onOpenRoute}
+          disabled={!selected || checkingWeather}
+          className="min-w-0"
+        >
           <span className="truncate">Route {selectedRouteId} details</span>
           <ArrowRight aria-hidden />
         </Button>
-        <Button type="button" variant="outline" onClick={onOpenWeather}>
+        <Button type="button" variant="outline" onClick={onOpenWeather} disabled={checkingWeather}>
           <CloudSun aria-hidden />
           Weather
         </Button>
@@ -576,6 +630,69 @@ export function CheckpointView({
 
 /* ───────────────────────── 5. Corridor Weather ───────────────────────── */
 
+export function MapWeatherLegend({
+  analysis,
+  corridor,
+  hour,
+  onArrival,
+  onCorridor,
+}: {
+  analysis: RouteAnalysis;
+  corridor: boolean;
+  hour: number;
+  onArrival: () => void;
+  onCorridor: () => void;
+}) {
+  const at = new Date(Date.parse(analysis.trip.departureAt) + hour * 3_600_000).toISOString();
+  const zone = analysis.origin.timeZone;
+  return (
+    <aside
+      aria-label="Map weather modes and risk legend"
+      className="absolute inset-x-2 bottom-[calc(var(--sheet-height)+0.4rem)] z-10 mx-auto w-fit max-w-[calc(100%-1rem)] rounded-xl border border-border bg-card px-2 py-1.5 shadow-panel md:inset-x-auto md:right-4 md:bottom-8 md:mr-14"
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <div className="flex gap-0.5 rounded-md bg-muted p-0.5">
+          <button
+            type="button"
+            aria-pressed={!corridor}
+            onClick={onArrival}
+            className={cn(
+              "rounded px-2 py-1 text-[11px] font-semibold",
+              !corridor && "bg-card shadow-xs",
+            )}
+          >
+            Risk at arrival
+          </button>
+          <button
+            type="button"
+            aria-pressed={corridor}
+            onClick={onCorridor}
+            className={cn(
+              "rounded px-2 py-1 text-[11px] font-semibold",
+              corridor && "bg-card shadow-xs",
+            )}
+          >
+            Corridor forecast
+          </button>
+        </div>
+        <p className="text-[11px] text-muted-foreground tabular-nums">
+          {corridor
+            ? `${formatDay(at, zone)} · ${formatClock(at, zone)}`
+            : "At each checkpoint ETA"}
+        </p>
+      </div>
+      <ul className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5" aria-label="Risk levels">
+        {RISK_LEVELS.map((level) => (
+          <li key={level} className="inline-flex items-center gap-1 text-[10px] font-medium">
+            <RiskMark level={level} className={level === "no_travel" ? "size-3" : undefined} />
+            {RISK_LABEL[level]}
+          </li>
+        ))}
+      </ul>
+    </aside>
+  );
+}
+
 export function WeatherView({
   analysis,
   hour,
@@ -597,12 +714,15 @@ export function WeatherView({
   onRetry: () => void;
   onBack: () => void;
 }) {
-  const zone = analysis.origin.timeZone;
-  const at = new Date(Date.parse(analysis.trip.departureAt) + hour * 3_600_000).toISOString();
   return (
     <div className="space-y-3">
       <BackButton onClick={onBack}>Briefing</BackButton>
-      <ViewHeading>Corridor Weather</ViewHeading>
+      <ViewHeading>Corridor forecast</ViewHeading>
+      {loading ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Loading corridor forecast…
+        </p>
+      ) : null}
       {error ? (
         <div role="alert" className="space-y-2 rounded-lg border border-border p-2 text-sm">
           <p>{error}</p>
@@ -625,6 +745,7 @@ export function WeatherView({
           max={maxHour}
           step={1}
           value={hour}
+          disabled={!counts}
           onChange={(e) => onHourChange(Number(e.target.value))}
           className="h-6 w-full cursor-pointer accent-primary"
         />
@@ -638,16 +759,13 @@ export function WeatherView({
           <span>36</span>
           <span>{maxHour}</span>
         </div>
-        <p className="text-sm text-muted-foreground">
-          Showing {formatDay(at, zone)}, {formatClock(at, zone)}
-        </p>
       </div>
       <section aria-labelledby="weather-legend" className="space-y-1.5">
         <h3
           id="weather-legend"
           className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
         >
-          Legend
+          Forecast coverage
         </h3>
         <ul className="divide-y divide-border rounded-xl border border-border text-sm">
           {RISK_LEVELS.map((level) => (

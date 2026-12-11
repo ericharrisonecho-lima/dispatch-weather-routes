@@ -2,12 +2,13 @@ import json
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from math import isfinite
+from time import perf_counter
 
 from django.core.cache import cache
 from django.http import JsonResponse
 from django.views.decorators.http import require_POST
 
-from .analysis import analyze, corridor
+from .analysis import analyze, corridor, road_options
 from .providers import PlannerFailure
 
 
@@ -36,18 +37,26 @@ def parse_trip(request):
             "cargoWeightLb": cargo, "checkpointSpacingMi": interval, "demo": demo}, departure
 
 
-def planner_response(request, with_corridor):
+def planner_response(request, stage):
+    started = perf_counter()
     try:
         trip, departure = parse_trip(request)
         key = "dispatch-trip:" + sha256(json.dumps(trip, sort_keys=True).encode()).hexdigest()
-        result = cache.get(key)
-        if result is None:
-            result = analyze(trip, departure)
-            if not any(route["weatherUnavailable"] for route in result["routes"]):
-                cache.set(key, result, timeout=900)
-        if with_corridor:
-            result = cache.get_or_set(key + ":corridor", lambda: corridor(result, departure), timeout=900)
-        return JsonResponse(result)
+        if stage == "roads":
+            result = road_options(trip, departure)
+        elif stage == "corridor":
+            result = cache.get_or_set(
+                key + ":corridor", lambda: corridor(road_options(trip, departure), departure), timeout=900,
+            )
+        else:
+            result = cache.get(key)
+            if result is None:
+                result = analyze(trip, departure)
+                if not any(route["weatherUnavailable"] for route in result["routes"]):
+                    cache.set(key, result, timeout=900)
+        response = JsonResponse(result)
+        response["Server-Timing"] = f"{stage};dur={(perf_counter() - started) * 1000:.1f}"
+        return response
     except PlannerFailure as exc:
         return JsonResponse({"code": exc.code, "message": str(exc)}, status=exc.status)
     except (KeyError, TypeError, ValueError, IndexError, StopIteration):
@@ -55,10 +64,15 @@ def planner_response(request, with_corridor):
 
 
 @require_POST
+def route_options(request):
+    return planner_response(request, stage="roads")
+
+
+@require_POST
 def route_analyses(request):
-    return planner_response(request, with_corridor=False)
+    return planner_response(request, stage="analysis")
 
 
 @require_POST
 def corridor_weather(request):
-    return planner_response(request, with_corridor=True)
+    return planner_response(request, stage="corridor")

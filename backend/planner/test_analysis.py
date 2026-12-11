@@ -208,6 +208,48 @@ class AnalysisTests(SimpleTestCase):
         self.assertEqual([r["weatherUnavailable"] for r in result["routes"]], [False, True])
         self.assertEqual(len(result["routes"][1]["checkpoints"]), 2)
 
+    def test_road_response_precedes_weather_and_reuses_the_routing_plan(self):
+        departure = (datetime.now(timezone.utc) + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+        trip = self.trip(departure)
+        candidate = self.candidate([(38, -90), (38, -89)])
+        with (patch("planner.analysis.geocode", side_effect=self.places()),
+              patch("planner.analysis.candidate_routes", side_effect=[[candidate], []]) as here,
+              patch("planner.analysis.forecasts") as forecast):
+            response = self.client.post("/api/route-options/", trip, content_type="application/json")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("roads;dur=", response.headers["Server-Timing"])
+            self.assertEqual(response.json()["routes"][0]["durationMin"], 60)
+            self.assertIsNone(response.json()["recommendedRouteId"])
+            forecast.assert_not_called()
+            forecast.side_effect = lambda points, until, **options: {
+                weather_point(point): self.forecasts(departure) for point in points
+            }
+            full = self.client.post("/api/route-analyses/", trip, content_type="application/json")
+        self.assertEqual(full.json()["recommendedRouteId"], "A")
+        self.assertEqual(full.json()["routes"][0]["geometry"], response.json()["routes"][0]["geometry"])
+        self.assertEqual(here.call_count, 2)
+        forecast.assert_called_once()
+
+    def test_risk_segments_cover_the_same_bands_as_exposure(self):
+        route = Route.from_here(self.candidate([(38, -90), (38, -89)]), "Route")
+        samples = route.checkpoints(25)
+        checkpoints = [
+            {"mile": 0, "assessment": {"level": "low"}},
+            {"mile": 50, "assessment": {"level": "severe"}},
+        ]
+        segments = route.risk_segments(samples, checkpoints)
+        self.assertEqual([segment["level"] for segment in segments], ["low", None, "severe"])
+        for mile, left, right in zip((12.5, 37.5), segments, segments[1:]):
+            point = route.sample(mile * METERS_PER_MILE)[0]
+            self.assertEqual(left["geometry"][-1], point)
+            self.assertEqual(right["geometry"][0], point)
+
+    def test_controlled_corridor_changes_over_the_forecast_horizon(self):
+        departure = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        trip = {**self.trip(departure), "demo": True}
+        weather = corridor(analyze(trip, departure), departure)
+        self.assertTrue(any(cell["hourly"][0] != cell["hourly"][48] for cell in weather["cells"]))
+
     @staticmethod
     def candidate(coordinates):
         return {"sections": [{

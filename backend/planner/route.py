@@ -1,4 +1,4 @@
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from itertools import accumulate
 from math import asin, cos, radians, sin, sqrt
@@ -82,3 +82,23 @@ class Route:
         count = int(end // step)
         distances = [i * step for i in range(count + 1) if i * step < end - 0.01]
         return [(*self.sample(meters), meters / METERS_PER_MILE) for meters in [*distances, end]]
+
+
+    def risk_segments(self, samples, checkpoints):
+        # Match the half-distance attribution used by exposure().
+        known = {point["mile"]: point["assessment"]["level"] for point in checkpoints}
+        distances = [mile * METERS_PER_MILE for _, _, mile in samples]
+        boundaries = [0, *((a + b) / 2 for a, b in zip(distances, distances[1:])), self.meters[-1]]
+        bands = []
+        for i, (_, _, mile) in enumerate(samples):
+            level = known.get(mile)
+            if bands and bands[-1][2] == level:
+                bands[-1] = (bands[-1][0], boundaries[i + 1], level)
+            else:
+                bands.append((boundaries[i], boundaries[i + 1], level))
+        return [{
+            "level": level,
+            "geometry": [self.sample(start)[0],
+                         *self.points[bisect_right(self.meters, start):bisect_left(self.meters, end)],
+                         self.sample(end)[0]],
+        } for start, end, level in bands]

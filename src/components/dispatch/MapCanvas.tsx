@@ -11,10 +11,17 @@ import {
 } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 import { cn } from "@/lib/utils";
-import { RISK_LABEL, type Checkpoint, type LngLat, type Place, type RiskLevel, type RouteOption } from "@/planner";
+import {
+  RISK_LABEL,
+  type Checkpoint,
+  type LngLat,
+  type Place,
+  type RiskLevel,
+  type RouteOption,
+} from "@/planner";
 
 import { MAP_COLORS, RISK_HEX } from "./map-theme";
 import { RISK_SWATCH } from "./risk-ui";
@@ -28,7 +35,15 @@ const CORRIDOR_BOUNDS: [LngLat, LngLat] = [
 ];
 /** Side-by-side offset (px) where sample routes share a highway. */
 const ROUTE_OFFSET: Record<string, number> = { A: -3, B: 3, C: -3 };
-const HIDDEN_LAYERS = ["natural_earth", "poi_r20", "poi_r7", "poi_r1", "poi_transit", "airport", "building-3d"];
+const HIDDEN_LAYERS = [
+  "natural_earth",
+  "poi_r20",
+  "poi_r7",
+  "poi_r1",
+  "poi_transit",
+  "airport",
+  "building-3d",
+];
 const X_ICON =
   '<svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>';
 
@@ -48,6 +63,10 @@ export interface MapCanvasProps {
   selectedCheckpointMile: number | null;
   onSelectCheckpoint: (mile: number) => void;
   cells: MapCell[] | null;
+  riskRoute: RouteOption | null;
+  sheetRef: RefObject<HTMLElement | null>;
+  sheetHeight: string;
+  tripKey: string | null;
 }
 
 function viewPadding(): Required<PaddingOptions> {
@@ -88,6 +107,7 @@ function addOverlayLayers(map: MapLibreMap) {
   const empty = { type: "FeatureCollection" as const, features: [] };
   map.addSource("cells", { type: "geojson", data: empty });
   map.addSource("routes", { type: "geojson", data: empty });
+  map.addSource("route-risk", { type: "geojson", data: empty });
   map.addLayer(
     {
       id: "cells-fill",
@@ -116,7 +136,12 @@ function addOverlayLayers(map: MapLibreMap) {
   const lineLayout = {
     "line-cap": "round" as const,
     "line-join": "round" as const,
-    "line-sort-key": ["case", ["get", "selected"], 1, 0] as ["case", ["get", string], number, number],
+    "line-sort-key": ["case", ["get", "selected"], 1, 0] as [
+      "case",
+      ["get", string],
+      number,
+      number,
+    ],
   };
   map.addLayer(
     {
@@ -146,6 +171,20 @@ function addOverlayLayers(map: MapLibreMap) {
     },
     firstSymbol,
   );
+  map.addLayer(
+    {
+      id: "route-risk-line",
+      type: "line",
+      source: "route-risk",
+      layout: { "line-cap": "butt", "line-join": "round" },
+      paint: {
+        "line-color": ["get", "color"],
+        "line-width": 5.5,
+        "line-offset": ["get", "offset"],
+      },
+    },
+    firstSymbol,
+  );
   // Wide, nearly invisible line so routes are easy to click or tap.
   map.addLayer({
     id: "routes-hit",
@@ -170,7 +209,11 @@ function endpointElement(kind: "origin" | "destination", place: Place): HTMLElem
   return el;
 }
 
-function routeBadgeElement(route: RouteOption, selected: boolean, onClick: () => void): HTMLElement {
+function routeBadgeElement(
+  route: RouteOption,
+  selected: boolean,
+  onClick: () => void,
+): HTMLElement {
   const el = document.createElement("button");
   el.type = "button";
   el.textContent = route.id;
@@ -189,11 +232,21 @@ function routeBadgeElement(route: RouteOption, selected: boolean, onClick: () =>
   return el;
 }
 
-function checkpointElement(checkpoint: Checkpoint, selected: boolean, onClick: () => void): HTMLElement {
+function checkpointElement(
+  checkpoint: Checkpoint,
+  selected: boolean,
+  highest: boolean,
+  onClick: () => void,
+): HTMLElement {
   const level = checkpoint.assessment.level;
   const el = document.createElement("button");
   el.type = "button";
   el.setAttribute("aria-label", `Checkpoint mile ${checkpoint.mile}, ${RISK_LABEL[level]}`);
+  if (highest)
+    el.setAttribute(
+      "aria-label",
+      `Highest risk, mile ${Math.round(checkpoint.mile * 10) / 10}, ${RISK_LABEL[level]}`,
+    );
   if (selected) el.setAttribute("aria-current", "true");
   el.className = cn(
     "flex size-5 cursor-pointer items-center justify-center rounded-full border-2 shadow-sm focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50",
@@ -203,6 +256,14 @@ function checkpointElement(checkpoint: Checkpoint, selected: boolean, onClick: (
     selected && "size-7 ring-3 ring-primary",
   );
   if (level === "no_travel") el.innerHTML = X_ICON;
+  if (highest) {
+    const label = document.createElement("span");
+    label.className =
+      "pointer-events-none absolute bottom-full mb-1 whitespace-nowrap rounded bg-card px-1.5 py-0.5 text-[10px] font-semibold text-foreground shadow-panel";
+    label.textContent = `Highest risk · ${RISK_LABEL[level]}`;
+    el.appendChild(label);
+  }
+  el.style.zIndex = selected ? "3" : highest ? "2" : "1";
   el.addEventListener("click", (event) => {
     event.stopPropagation();
     onClick();
@@ -220,6 +281,10 @@ export default function MapCanvas({
   selectedCheckpointMile,
   onSelectCheckpoint,
   cells,
+  riskRoute,
+  sheetRef,
+  sheetHeight,
+  tripKey,
 }: MapCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -316,16 +381,34 @@ export default function MapCanvas({
     });
   }, [ready, routes, selectedRouteId]);
 
-  // Frame the whole corridor when a new analysis arrives and when a checkpoint is closed.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    map.getSource<GeoJSONSource>("route-risk")?.setData({
+      type: "FeatureCollection",
+      features: (riskRoute?.riskSegments ?? []).map((segment) => ({
+        type: "Feature",
+        properties: {
+          color: segment.level ? RISK_HEX[segment.level] : MAP_COLORS.routeIdle,
+          offset: ROUTE_OFFSET[riskRoute?.id ?? ""] ?? 0,
+        },
+        geometry: { type: "LineString", coordinates: segment.geometry.map(mutable) },
+      })),
+    });
+  }, [ready, riskRoute]);
+
+  // Fit the initial roads once. Weather updates and forecast scrubbing leave the camera alone.
+  const framedTrip = useRef<string | null>(null);
   const checkpointOpen = selectedCheckpointMile !== null;
   useEffect(() => {
     const map = mapRef.current;
     const first = routes[0]?.geometry[0];
-    if (!ready || !map || !first || checkpointOpen) return;
+    if (!ready || !map || !first || checkpointOpen || framedTrip.current === tripKey) return;
+    framedTrip.current = tripKey;
     const bounds = new LngLatBounds(mutable(first), mutable(first));
     for (const route of routes) for (const point of route.geometry) bounds.extend(mutable(point));
     map.fitBounds(bounds, { padding: viewPadding(), duration: 600 });
-  }, [ready, routes, checkpointOpen]);
+  }, [ready, routes, checkpointOpen, tripKey]);
 
   // Endpoint symbols and route name badges.
   useEffect(() => {
@@ -333,7 +416,11 @@ export default function MapCanvas({
     if (!ready || !map) return;
     const markers: Marker[] = [];
     if (origin) {
-      markers.push(new Marker({ element: endpointElement("origin", origin) }).setLngLat(mutable(origin.coordinates)));
+      markers.push(
+        new Marker({ element: endpointElement("origin", origin) }).setLngLat(
+          mutable(origin.coordinates),
+        ),
+      );
     }
     if (destination) {
       markers.push(
@@ -354,34 +441,43 @@ export default function MapCanvas({
     };
   }, [ready, origin, destination, routes, selectedRouteId]);
 
+  const highestMile = riskRoute?.highestRiskCheckpointMile;
   // Checkpoint markers for the route being inspected.
   useEffect(() => {
     const map = mapRef.current;
     if (!ready || !map) return;
     const markers = checkpoints.map((checkpoint) => {
-      const element = checkpointElement(checkpoint, checkpoint.mile === selectedCheckpointMile, () =>
-        handlers.current.onSelectCheckpoint(checkpoint.mile),
+      const element = checkpointElement(
+        checkpoint,
+        checkpoint.mile === selectedCheckpointMile,
+        checkpoint.mile === highestMile,
+        () => handlers.current.onSelectCheckpoint(checkpoint.mile),
       );
       return new Marker({ element }).setLngLat(mutable(checkpoint.coordinates)).addTo(map);
     });
     return () => {
       for (const marker of markers) marker.remove();
     };
-  }, [ready, checkpoints, selectedCheckpointMile]);
+  }, [ready, checkpoints, selectedCheckpointMile, highestMile]);
 
   // Bring the open checkpoint into the visible part of the map.
   useEffect(() => {
     const map = mapRef.current;
     const checkpoint = checkpoints.find((c) => c.mile === selectedCheckpointMile);
     if (!ready || !map || !checkpoint) return;
-    // Offset rather than padding: easeTo padding would stick to the map and stack with later fits.
-    const pad = viewPadding();
-    map.easeTo({
-      center: mutable(checkpoint.coordinates),
-      offset: [(pad.left - pad.right) / 2, (pad.top - pad.bottom) / 2],
-      duration: 500,
+    const canvas = map.getContainer().getBoundingClientRect();
+    const panel = sheetRef.current?.getBoundingClientRect();
+    const mobile = !window.matchMedia("(min-width: 768px)").matches;
+    // Use the target sheet height so the checkpoint clears it during expansion as well.
+    const visibleBottom = mobile
+      ? canvas.height * (1 - Number.parseInt(sheetHeight) / 100)
+      : canvas.height;
+    const left = mobile || !panel ? 0 : panel.right - canvas.left;
+    const point = map.project(mutable(checkpoint.coordinates));
+    map.panBy([point.x - (left + canvas.width) / 2, point.y - (56 + visibleBottom) / 2], {
+      duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 350,
     });
-  }, [ready, checkpoints, selectedCheckpointMile]);
+  }, [ready, checkpoints, selectedCheckpointMile, sheetHeight, sheetRef]);
 
   // Corridor weather cells.
   useEffect(() => {

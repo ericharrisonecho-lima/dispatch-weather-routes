@@ -62,7 +62,7 @@ def ranking_key(exposures, miles, seconds, route_id):
     return severe, high, average, seconds, route_id
 
 
-def analyze(trip, departure):
+def plan_routes(trip, departure):
     simulated = trip.get("demo", False)
     if simulated:
         origin, destination, routes = demo_plan()
@@ -71,6 +71,44 @@ def analyze(trip, departure):
         key = "dispatch-roads:" + sha256(repr(inputs).encode()).hexdigest()
         origin, destination, routes = cache.get_or_set(key, lambda: truck_plan(*inputs), timeout=900)
 
+    return origin, destination, routes
+
+
+def road_option(route, index, departure, zone="UTC"):
+    return {
+        "id": chr(65 + index), "name": route.name,
+        "distanceMi": route.meters[-1] / METERS_PER_MILE,
+        "durationMin": round(route.seconds[-1] / 60),
+        "arrivalAt": (departure + timedelta(seconds=route.seconds[-1])).isoformat(),
+        "arrivalTimeZone": zone, "truckRestriction": route.restricted,
+        "geometry": route.points,
+        "labelCoordinates": route.sample(route.meters[-1] * (0.35 + 0.17 * index))[0],
+    }
+
+
+def road_options(trip, departure):
+    origin, destination, routes = plan_routes(trip, departure)
+    demo = trip.get("demo", False)
+    origin_zone = "America/Chicago" if demo else "UTC"
+    destination_zone = "America/Indiana/Indianapolis" if demo else "UTC"
+    options = []
+    for index, route in enumerate(routes):
+        options.append({
+            **road_option(route, index, departure, destination_zone),
+            "rank": index + 1, "severeMiles": None, "noTravel": route.restricted, "weatherUnavailable": True,
+            "checkpoints": [], "highestRiskCheckpointMile": None,
+        })
+    return {
+        "trip": trip, "origin": {**origin, "timeZone": origin_zone},
+        "destination": {**destination, "timeZone": destination_zone},
+        "routes": options, "recommendedRouteId": None,
+        "explanation": {"summary": "", "points": []}, "simulated": demo,
+    }
+
+
+def analyze(trip, departure):
+    simulated = trip.get("demo", False)
+    origin, destination, routes = plan_routes(trip, departure)
     sampled = [route.checkpoints(trip["checkpointSpacingMi"]) for route in routes]
     points = [point for samples in sampled for point, _, _ in samples]
     if len(points) > 1200:
@@ -110,16 +148,13 @@ def analyze(trip, departure):
         worst = max(checkpoints, key=lambda p: LEVELS.index(p["assessment"]["level"]), default=None)
         ranks[route_id] = (no_travel, incomplete, *(metrics or (0, 0, 0, route.seconds[-1], route_id)))
         options.append({
-            "id": route_id, "name": route.name, "distanceMi": miles,
-            "durationMin": round(route.seconds[-1] / 60),
-            "arrivalAt": (departure + timedelta(seconds=route.seconds[-1])).isoformat(),
-            "arrivalTimeZone": zone(samples[-1][0]),
+            **road_option(route, i, departure, zone(samples[-1][0])),
             "severeMiles": round(metrics[0], 2) if metrics else None,
             "highMiles": round(metrics[1], 2) if metrics else None,
             "averageRisk": round(metrics[2], 2) if metrics else None,
             "weatherUnavailable": incomplete, "checkpointCount": len(samples),
-            "noTravel": no_travel, "truckRestriction": route.restricted,
-            "geometry": route.points, "labelCoordinates": route.sample(route.meters[-1] * (0.35 + 0.17 * i))[0],
+            "noTravel": no_travel,
+            "riskSegments": route.risk_segments(samples, checkpoints),
             "checkpoints": checkpoints, "highestRiskCheckpointMile": worst["mile"] if worst else None,
         })
     options.sort(key=lambda route: ranks[route["id"]])

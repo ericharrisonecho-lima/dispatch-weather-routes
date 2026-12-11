@@ -70,6 +70,7 @@ export interface RouteOption {
   highMiles?: number | null;
   averageRisk?: number | null;
   weatherUnavailable?: boolean;
+  riskSegments?: { level: RiskLevel | null; geometry: LngLat[] }[];
   checkpointCount?: number;
   truckRestriction?: boolean;
   noTravel: boolean;
@@ -123,6 +124,7 @@ export class PlannerError extends Error {
 /** The only surface the UI talks to. Implement this to plug in a real backend. */
 export interface PlannerApi {
   readonly mode: "sample" | "live";
+  getRoadOptions?(trip: TripRequest): Promise<RouteAnalysis>;
   analyzeRoutes(trip: TripRequest): Promise<RouteAnalysis>;
   getCorridorWeather(trip: TripRequest): Promise<CorridorWeather>;
 }

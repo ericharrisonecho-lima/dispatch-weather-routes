@@ -31,7 +31,7 @@ def demo_forecasts(points, departure, until):
         result[weather_point(point)] = {
             "timezone": "America/Chicago" if point[0] < -87.5 else "America/Indiana/Indianapolis",
             "hourly": {
-                "time": hours, "wind_speed_10m": [wind] * count,
+                "time": hours, "wind_speed_10m": [wind if i < 8 else (40 if lat < 38.8 else 22) for i in range(count)],
                 "rain": [0] * count, "showers": [0] * count, "snowfall": [0] * count,
             },
         }

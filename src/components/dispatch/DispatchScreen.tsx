@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ClientOnly } from "@tanstack/react-router";
 import { ChevronDown, ChevronUp, Compass } from "lucide-react";
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import { zonedToUtcIso } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -22,6 +22,7 @@ import {
   PlannerView,
   RouteView,
   WeatherView,
+  MapWeatherLegend,
   type TripForm,
 } from "./views";
 
@@ -31,6 +32,7 @@ const MapCanvas = lazy(() => import("./MapCanvas"));
 type View = "planner" | "briefing" | "route" | "checkpoint" | "weather";
 
 const DEPARTURE_ZONE = "America/Chicago";
+const NO_ROUTES: RouteAnalysis["routes"] = [];
 const NO_CHECKPOINTS: Checkpoint[] = [];
 
 const SAMPLE_TRIP: TripForm = {
@@ -71,21 +73,44 @@ export function DispatchScreen() {
   }, []);
   const [formError, setFormError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<RouteAnalysis | null>(null);
+  const [checkingWeather, setCheckingWeather] = useState(false);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [checkpointMile, setCheckpointMile] = useState<number | null>(null);
   const [weatherHour, setWeatherHour] = useState(0);
   const [sheetExpanded, setSheetExpanded] = useState(false);
 
   const analyze = useMutation({
-    mutationFn: (trip: TripRequest) => planner.analyzeRoutes(trip),
+    mutationFn: async ({ trip, retry }: { trip: TripRequest; retry?: boolean }) => {
+      if (!retry && planner.getRoadOptions) {
+        let roads: RouteAnalysis | undefined;
+        try {
+          roads = await planner.getRoadOptions(trip);
+        } catch (error) {
+          // The analysis endpoint is also usable during a backend rollout.
+          if (!(error instanceof PlannerError) || error.code !== "unavailable") throw error;
+        }
+        if (roads) {
+          setAnalysis(roads);
+          setSelectedRouteId(roads.routes[0]?.id ?? null);
+          setCheckpointMile(null);
+          setWeatherHour(0);
+          setCheckingWeather(true);
+          setView("briefing");
+        }
+      }
+      return planner.analyzeRoutes(trip);
+    },
     onSuccess: (result) => {
       setAnalysis(result);
-      setSelectedRouteId(result.recommendedRouteId ?? result.routes[0]?.id ?? null);
+      setSelectedRouteId(
+        (current) => result.recommendedRouteId ?? current ?? result.routes[0]?.id ?? null,
+      );
       setCheckpointMile(null);
       setWeatherHour(0);
       setFormError(null);
       setView("briefing");
     },
+    onSettled: () => setCheckingWeather(false),
     onError: (error) => {
       setFormError(
         error instanceof PlannerError
@@ -103,12 +128,12 @@ export function DispatchScreen() {
       if (!submittedTrip) throw new PlannerError("invalid_trip", "Analyze a trip first.");
       return planner.getCorridorWeather(submittedTrip);
     },
-    enabled: submittedTrip !== null && view === "weather",
+    enabled: submittedTrip !== null && view === "weather" && !checkingWeather,
     staleTime: Infinity,
     retry: false,
   });
 
-  const routes = analysis?.routes ?? [];
+  const routes = analysis?.routes ?? NO_ROUTES;
   const selectedRoute = routes.find((r) => r.id === selectedRouteId) ?? null;
   const selectedCheckpoint =
     selectedRoute?.checkpoints.find((c) => c.mile === checkpointMile) ?? null;
@@ -144,13 +169,16 @@ export function DispatchScreen() {
       setFormError("Enter a cargo weight of 0 lb or more.");
       return;
     }
+    setFormError(null);
     analyze.mutate({
-      origin: form.origin,
-      destination: form.destination,
-      departureAt,
-      cargoWeightLb,
-      checkpointSpacingMi: form.spacing,
-      demo: form.demo ?? false,
+      trip: {
+        origin: form.origin,
+        destination: form.destination,
+        departureAt,
+        cargoWeightLb,
+        checkpointSpacingMi: form.spacing,
+        demo: form.demo ?? false,
+      },
     });
   };
 
@@ -170,6 +198,9 @@ export function DispatchScreen() {
     setView(next);
   };
 
+  const showLegend = !!analysis && view !== "planner" && view !== "checkpoint" && !checkingWeather;
+  const sheetHeight = sheetExpanded ? (view === "planner" ? "84dvh" : "63dvh") : "46dvh";
+  const sheetRef = useRef<HTMLElement>(null);
   const activeTab: View = view === "checkpoint" ? "route" : view;
 
   // Each view starts at its top, whatever the previous one was scrolled to.
@@ -179,7 +210,10 @@ export function DispatchScreen() {
   }, [view, checkpointMile]);
 
   return (
-    <main className="relative h-dvh w-full overflow-hidden bg-map">
+    <main
+      style={{ "--sheet-height": sheetHeight } as CSSProperties}
+      className="relative h-dvh w-full overflow-hidden bg-map"
+    >
       <ClientOnly fallback={<div className="absolute inset-0 bg-map" />}>
         <Suspense fallback={<div className="absolute inset-0 bg-map" />}>
           <MapCanvas
@@ -194,6 +228,10 @@ export function DispatchScreen() {
             selectedCheckpointMile={checkpointMile}
             onSelectCheckpoint={openCheckpoint}
             cells={cells}
+            riskRoute={showCheckpoints ? selectedRoute : null}
+            sheetRef={sheetRef}
+            sheetHeight={sheetHeight}
+            tripKey={analysis ? JSON.stringify(analysis.trip) : null}
           />
         </Suspense>
       </ClientOnly>
@@ -210,11 +248,21 @@ export function DispatchScreen() {
         ) : null}
       </header>
 
+      {showLegend && analysis ? (
+        <MapWeatherLegend
+          analysis={analysis}
+          corridor={view === "weather"}
+          hour={weatherHour}
+          onArrival={() => goTo("route")}
+          onCorridor={() => goTo("weather")}
+        />
+      ) : null}
       <section
+        ref={sheetRef}
         aria-label="Trip panel"
         className={cn(
           "absolute inset-x-0 bottom-0 z-20 flex flex-col rounded-t-3xl border border-border bg-card shadow-panel transition-[height] duration-200",
-          sheetExpanded ? "h-[84dvh]" : "h-[46dvh]",
+          "h-[var(--sheet-height)]",
           "md:inset-x-auto md:bottom-4 md:left-4 md:h-auto md:max-h-[calc(100dvh-5.5rem)] md:w-96 md:rounded-2xl",
         )}
       >
@@ -235,7 +283,9 @@ export function DispatchScreen() {
           <ul className="grid grid-cols-4 gap-1 rounded-lg bg-muted p-1">
             {TABS.map((tab) => {
               const active = tab.view === activeTab;
-              const disabled = tab.view !== "planner" && !analysis;
+              const disabled =
+                (tab.view !== "planner" && !analysis) ||
+                (analyze.isPending && tab.view !== "briefing");
               return (
                 <li key={tab.view}>
                   <button
@@ -289,9 +339,14 @@ export function DispatchScreen() {
                 setFormError(null);
                 goTo("planner");
               }}
+              checkingWeather={checkingWeather}
+              onInspectCheckpoint={(routeId, mile) => {
+                setSelectedRouteId(routeId);
+                openCheckpoint(mile);
+              }}
               onRetryWeather={() => {
                 setFormError(null);
-                analyze.mutate(analysis.trip);
+                analyze.mutate({ trip: analysis.trip, retry: true });
               }}
               retrying={analyze.isPending}
               retryError={formError}
