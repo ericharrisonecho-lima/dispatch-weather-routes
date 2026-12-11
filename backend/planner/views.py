@@ -21,9 +21,10 @@ def parse_trip(request):
         departure = datetime.fromisoformat(raw["departureAt"])
         origin, destination = raw["origin"].strip(), raw["destination"].strip()
         cargo, interval = raw["cargoWeightLb"], raw["checkpointSpacingMi"]
+        demo = raw.get("demo", False)
         if (not departure.tzinfo or not 0 < len(origin) <= 160 or not 0 < len(destination) <= 160
             or type(cargo) not in (int, float) or not isfinite(cargo) or cargo < 0
-            or type(interval) is not int or interval not in (10, 25, 50)):
+            or type(demo) is not bool or type(interval) is not int or interval not in (10, 25, 50)):
             raise error
         departure = departure.astimezone(timezone.utc)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
@@ -32,7 +33,7 @@ def parse_trip(request):
     if not now - timedelta(minutes=5) <= departure <= now + timedelta(days=13):
         raise PlannerFailure("Choose a departure between now and 13 days ahead so the forecast covers the trip.", "invalid_trip", 422)
     return {"origin": origin, "destination": destination, "departureAt": departure.isoformat(),
-            "cargoWeightLb": cargo, "checkpointSpacingMi": interval}, departure
+            "cargoWeightLb": cargo, "checkpointSpacingMi": interval, "demo": demo}, departure
 
 
 def planner_response(request, with_corridor):
@@ -42,7 +43,8 @@ def planner_response(request, with_corridor):
         result = cache.get(key)
         if result is None:
             result = analyze(trip, departure)
-            cache.set(key, result, timeout=900)
+            if not any(route["weatherUnavailable"] for route in result["routes"]):
+                cache.set(key, result, timeout=900)
         if with_corridor:
             result = cache.get_or_set(key + ":corridor", lambda: corridor(result, departure), timeout=900)
         return JsonResponse(result)

@@ -35,11 +35,7 @@ const SUPPORTED_SPACING = [10, 25, 50];
 const SAMPLE_PAIR = `${ST_LOUIS.name} to ${INDIANAPOLIS.name}`;
 
 function normalize(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[.,]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return text.toLowerCase().replace(/[.,]/g, " ").replace(/\s+/g, " ").trim();
 }
 
 function matches(place: PlaceFixture, text: string): boolean {
@@ -106,7 +102,11 @@ type UnrankedRoute = Omit<RouteOption, "rank">;
 function buildRoute(fixture: RouteFixture, trip: TripRequest, departMs: number): UnrankedRoute {
   const line = measureLine(fixture.path, fixture.distanceMi);
   const checkpoints: Checkpoint[] = [];
-  for (let mile = trip.checkpointSpacingMi; mile < fixture.distanceMi; mile += trip.checkpointSpacingMi) {
+  for (
+    let mile = trip.checkpointSpacingMi;
+    mile < fixture.distanceMi;
+    mile += trip.checkpointSpacingMi
+  ) {
     const coordinates = pointAtMile(line, mile);
     const weather = weatherAtMile(fixture, mile);
     checkpoints.push({
@@ -169,13 +169,15 @@ function describe(route: RouteOption, best: RouteOption): string {
   const worst = route.checkpoints.find((c) => c.mile === route.highestRiskCheckpointMile);
   const delta = route.durationMin - best.durationMin;
   const pace =
-    delta === 0 ? "takes the same time" : `is ${duration(Math.abs(delta))} ${delta < 0 ? "faster" : "slower"}`;
+    delta === 0
+      ? "takes the same time"
+      : `is ${duration(Math.abs(delta))} ${delta < 0 ? "faster" : "slower"}`;
   const label = `Route ${route.id} (${route.name})`;
   if (route.noTravel) {
     const why = worst ? ` ${worst.assessment.reason} Worst checkpoint: mile ${worst.mile}.` : "";
     return `${label} is No Travel.${why}`;
   }
-  if (route.severeMiles > 0) {
+  if ((route.severeMiles ?? 0) > 0) {
     return `${label} ${pace} but crosses ${route.severeMiles} Severe miles.${worst ? ` ${worst.assessment.reason}` : ""}`;
   }
   return `${label} ${pace} with 0 Severe miles.`;
@@ -187,7 +189,7 @@ function explain(routes: RouteOption[]): RouteAnalysis["explanation"] {
   const peak = best.checkpoints.find((c) => c.mile === best.highestRiskCheckpointMile);
   const exposure = best.noTravel
     ? "Every route has a No Travel segment for this load, so none is safe to dispatch"
-    : best.severeMiles > 0
+    : (best.severeMiles ?? 0) > 0
       ? `Route ${best.id} (${best.name}) has the fewest Severe miles (${best.severeMiles})`
       : `Route ${best.id} (${best.name}) is the safest option: 0 Severe miles${peak ? `, peaking at ${RISK_LABEL[peak.assessment.level]}` : ""}`;
   return {
@@ -202,7 +204,7 @@ async function analyzeRoutes(trip: TripRequest): Promise<RouteAnalysis> {
     .sort(
       (a, b) =>
         Number(a.noTravel) - Number(b.noTravel) ||
-        a.severeMiles - b.severeMiles ||
+        (a.severeMiles ?? 0) - (b.severeMiles ?? 0) ||
         a.durationMin - b.durationMin,
     )
     .map((route, index): RouteOption => ({ ...route, rank: index + 1 }));
@@ -252,7 +254,8 @@ function corridorCellCentres(): { id: string; centre: LngLat }[] {
   const routePoints: LngLat[] = [];
   for (const fixture of ROUTE_FIXTURES) {
     const line = measureLine(fixture.path, fixture.distanceMi);
-    for (let mile = 0; mile <= fixture.distanceMi; mile += 5) routePoints.push(pointAtMile(line, mile));
+    for (let mile = 0; mile <= fixture.distanceMi; mile += 5)
+      routePoints.push(pointAtMile(line, mile));
   }
   const { west, south, east, north, cellLng, cellLat, reachDeg } = CORRIDOR_GRID;
   const cells: { id: string; centre: LngLat }[] = [];

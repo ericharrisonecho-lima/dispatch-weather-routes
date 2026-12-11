@@ -1,16 +1,22 @@
 from datetime import datetime, timedelta, timezone
-from unittest import TestCase
+from email.message import Message
+from urllib.error import HTTPError
 from unittest.mock import patch
 
+from django.core.cache import cache
+from django.test import SimpleTestCase
 from flexpolyline import encode
 
-from .analysis import analyze, corridor
-from .providers import weather_point
+from .analysis import analyze, corridor, ranking_key, truck_plan
+from .providers import WEATHER_COOLDOWN_KEY, PlannerFailure, weather_point
 from .risk import assess, weather_at
-from .route import METERS_PER_MILE
+from .route import METERS_PER_MILE, Route
 
 
-class AnalysisTests(TestCase):
+class AnalysisTests(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+
     def test_threshold_boundaries(self):
         def risk(wind=0, cargo=0, rain=0, snow=0):
             return assess({"windMph": wind, "rainInPerHr": rain, "snowInPerHr": snow}, cargo)["level"]
@@ -18,12 +24,24 @@ class AnalysisTests(TestCase):
         self.assertEqual(risk(25), "moderate")
         self.assertEqual(risk(35, 40_000), "high")
         self.assertEqual(risk(35, 40_001), "severe")
-        self.assertEqual(risk(45, 30_000), "severe")
-        self.assertEqual(risk(45, 30_001), "no_travel")
+        self.assertEqual(risk(46, 30_000), "severe")
+        self.assertEqual(risk(46, 30_001), "no_travel")
         self.assertEqual(risk(55), "no_travel")
         self.assertEqual(risk(rain=0.25), "high")
         self.assertEqual(risk(rain=1, snow=3), "severe")
         self.assertEqual(risk(snow=3.01), "no_travel")
+        self.assertEqual(risk(rain=1.01), "no_travel")
+        for rain, snow, expected in (
+            (0.099, 0.499, "low"),
+            (0.10, 0.50, "moderate"),
+            (0.25, 1, "high"),
+            (0.50, 2, "severe"),
+            (1, 3, "severe"),
+            (1, 3.01, "no_travel"),
+            (1.01, 3, "no_travel"),
+        ):
+            with self.subTest(rain=rain, snow=snow):
+                self.assertEqual(risk(rain=rain, snow=snow), expected)
 
     def test_forecast_uses_precipitation_interval_and_interpolates_wind(self):
         instant = datetime(2026, 12, 11, 10, 30, tzinfo=timezone.utc)
@@ -44,7 +62,7 @@ class AnalysisTests(TestCase):
         places = [{"name": name, "coordinates": point}
                   for name, point in [("Start", (-90, 38)), ("End", (-89, 38))]]
 
-        def weather(points, until):
+        def weather(points, until, **options):
             return {weather_point(point): forecasts for point in points}
 
         with (patch("planner.analysis.geocode", side_effect=places),
@@ -59,6 +77,152 @@ class AnalysisTests(TestCase):
         self.assertEqual(checkpoints[-1]["arrivalAt"], (instant + timedelta(hours=1)).isoformat())
         self.assertTrue(weather_result["cells"])
         self.assertTrue(all(len(cell["hourly"]) == 49 for cell in weather_result["cells"]))
+
+    def test_checkpoint_spacing_and_forecast_hour_boundary(self):
+        origin = datetime(2026, 12, 11, 10, 50, tzinfo=timezone.utc)
+        section = {
+            "polyline": encode([(38, -90), (38, -89.7), (38, -89)]),
+            "summary": {"length": 53 * METERS_PER_MILE, "duration": 4080},
+            "spans": [
+                {"offset": 0, "length": 20 * METERS_PER_MILE, "duration": 2100},
+                {"offset": 1, "length": 33 * METERS_PER_MILE, "duration": 1980},
+            ],
+        }
+        route = Route.from_here({"sections": [section]}, "Test")
+        for spacing, expected in ((10, [0, 10, 20, 30, 40, 50, 53]),
+                                  (25, [0, 25, 50, 53]), (50, [0, 50, 53])):
+            with self.subTest(spacing=spacing):
+                samples = route.checkpoints(spacing)
+                self.assertEqual([mile for _, _, mile in samples], expected)
+                self.assertEqual(samples[-1][1], 4080)
+        _, checkpoint_seconds, _ = route.checkpoints(10)[1]
+        self.assertEqual(checkpoint_seconds, 1050)
+        eta = origin + timedelta(seconds=checkpoint_seconds)
+        self.assertEqual(eta.minute, 7)
+        forecast = self.forecasts(origin.replace(minute=0))
+        forecast["hourly"]["rain"][:3] = [0, 0, 12.7]
+        self.assertEqual(weather_at(forecast, eta)["rainInPerHr"], 0.5)
+
+    def test_ranking_prioritizes_severe_high_average_and_time_in_order(self):
+        comparisons = (
+            ((0, 0, 100, 0, 0), (99, 0, 0, 1, 0)),
+            ((0, 100, 0, 0, 0), (99, 0, 1, 0, 0)),
+            ((100, 0, 0, 0, 0), (99, 1, 0, 0, 0)),
+        )
+        for winner, loser in comparisons:
+            self.assertLess(ranking_key(winner, 100, 7200, "B"), ranking_key(loser, 100, 3600, "A"))
+        self.assertLess(ranking_key(winner, 100, 3600, "B"), ranking_key(winner, 100, 7200, "A"))
+
+    def test_fallback_is_bounded_and_deduplicates_resampled_paths(self):
+        a = self.candidate([(38, -90), (38, -89)])
+        a_resampled = self.candidate([(38, -90), (38, -89.5), (38, -89)])
+        b = self.candidate([(38, -90), (38.3, -89.5), (38, -89)])
+        c = self.candidate([(38, -90), (37.7, -89.5), (38, -89)])
+        departure = datetime.now(timezone.utc)
+        for fallback, count in (([a_resampled, c], 3), ([a_resampled], 2), (PlannerFailure("HERE unavailable"), 2)):
+            with (self.subTest(fallback=fallback),
+                  patch("planner.analysis.geocode", side_effect=self.places()),
+                  patch("planner.analysis.candidate_routes", side_effect=[[a, b], fallback]) as request):
+                self.assertEqual(len(truck_plan("Start", "End", departure)[2]), count)
+                self.assertEqual(request.call_count, 2)
+                self.assertEqual(request.call_args.kwargs, {"routingMode": "short"})
+        with (patch("planner.analysis.geocode", side_effect=self.places()),
+              patch("planner.analysis.candidate_routes", return_value=[a, b, c]) as request):
+            self.assertEqual(len(truck_plan("Start", "End", departure)[2]), 3)
+            request.assert_called_once()
+
+    def test_controlled_demo_and_all_blocked_outcome(self):
+        departure = datetime.now(timezone.utc) + timedelta(hours=1)
+        trip = {**self.trip(departure), "demo": True, "cargoWeightLb": 30_000}
+        for spacing in (10, 25, 50):
+            with self.subTest(spacing=spacing):
+                trip["checkpointSpacingMi"] = spacing
+                result = analyze(trip, departure)
+                routes = {route["id"]: route for route in result["routes"]}
+                self.assertTrue(result["simulated"])
+                self.assertEqual(result["recommendedRouteId"], "B")
+                self.assertGreater(routes["B"]["durationMin"], routes["A"]["durationMin"])
+                self.assertGreater(routes["A"]["severeMiles"], 0)
+                self.assertFalse(routes["A"]["noTravel"])
+                heavier = analyze({**trip, "cargoWeightLb": 30_001}, departure)
+                self.assertTrue(next(r for r in heavier["routes"] if r["id"] == "A")["noTravel"])
+        self.assertTrue(corridor(result, departure)["simulated"])
+        with patch("planner.analysis.weather_at", return_value={"windMph": 58, "rainInPerHr": 0, "snowInPerHr": 0}):
+            blocked = analyze(trip, departure)
+        self.assertIsNone(blocked["recommendedRouteId"])
+        self.assertTrue(all(r["noTravel"] for r in blocked["routes"]))
+        self.assertIn("No recommended route", blocked["explanation"]["summary"])
+
+    def test_weather_failures_preserve_truck_routes_and_retry_same_trip(self):
+        departure = (datetime.now(timezone.utc) + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+        trip = self.trip(departure)
+        candidate = self.candidate([(38, -90), (38, -89)])
+        headers = Message()
+        headers["Retry-After"] = "90"
+        throttled = HTTPError("https://example.com", 429, "Too Many Requests", headers, None)
+        for failure in (throttled, TimeoutError()):
+            with self.subTest(failure=failure):
+                cache.clear()
+                with (patch("planner.analysis.geocode", side_effect=self.places()),
+                      patch("planner.analysis.candidate_routes", side_effect=[[candidate], []]) as here,
+                      patch("planner.providers.urlopen", side_effect=failure)):
+                    response = self.client.post("/api/route-analyses/", trip, content_type="application/json")
+                self.assertEqual(response.status_code, 200)
+                incomplete = response.json()
+                self.assertIsNone(incomplete["recommendedRouteId"])
+                route = incomplete["routes"][0]
+                self.assertTrue(route["weatherUnavailable"])
+                self.assertIsNone(route["severeMiles"])
+                self.assertTrue(route["geometry"])
+                self.assertEqual(route["durationMin"], 60)
+                self.assertEqual(route["arrivalAt"], (departure + timedelta(hours=1)).isoformat())
+                self.assertEqual(here.call_count, 2)
+                cache.delete(WEATHER_COOLDOWN_KEY)
+
+                def weather(points, until, **options):
+                    return {weather_point(point): self.forecasts(departure) for point in points}
+
+                with (patch("planner.analysis.candidate_routes") as here,
+                      patch("planner.analysis.forecasts", side_effect=weather)):
+                    response = self.client.post("/api/route-analyses/", trip, content_type="application/json")
+                here.assert_not_called()
+                self.assertEqual(response.status_code, 200)
+                restored = response.json()
+                self.assertEqual(restored["recommendedRouteId"], "A")
+                self.assertEqual(restored["routes"][0]["geometry"], route["geometry"])
+                self.assertFalse(restored["routes"][0]["weatherUnavailable"])
+
+    def test_incomplete_competing_route_withholds_recommendation(self):
+        departure = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        a = self.candidate([(38, -90), (38, -89.5), (38, -89)])
+        b = self.candidate([(38, -90), (38.3, -89.5), (38, -89)])
+
+        def weather(points, until, **options):
+            return {weather_point(point): self.forecasts(departure) for point in points if point[1] < 38.2}
+
+        with (patch("planner.analysis.geocode", side_effect=self.places()),
+              patch("planner.analysis.candidate_routes", side_effect=[[a, b], []]),
+              patch("planner.analysis.forecasts", side_effect=weather)):
+            result = analyze(self.trip(departure), departure)
+        self.assertIsNone(result["recommendedRouteId"])
+        self.assertEqual([r["weatherUnavailable"] for r in result["routes"]], [False, True])
+        self.assertEqual(len(result["routes"][1]["checkpoints"]), 2)
+
+    @staticmethod
+    def candidate(coordinates):
+        return {"sections": [{
+            "polyline": encode(coordinates),
+            "summary": {"length": 50 * METERS_PER_MILE, "duration": 3600},
+        }]}
+
+    @staticmethod
+    def places():
+        return [{"name": "Start", "coordinates": (-90, 38)}, {"name": "End", "coordinates": (-89, 38)}]
+
+    @staticmethod
+    def trip(departure):
+        return {"origin": "Start", "destination": "End", "departureAt": departure.isoformat(),
+                "cargoWeightLb": 30_000, "checkpointSpacingMi": 25}
 
     @staticmethod
     def forecasts(instant):

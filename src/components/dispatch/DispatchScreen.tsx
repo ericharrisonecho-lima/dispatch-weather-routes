@@ -150,6 +150,7 @@ export function DispatchScreen() {
       departureAt,
       cargoWeightLb,
       checkpointSpacingMi: form.spacing,
+      demo: form.demo ?? false,
     });
   };
 
@@ -266,6 +267,14 @@ export function DispatchScreen() {
                 setForm(exampleTrip());
                 setFormError(null);
               }}
+              onToggleDemo={() => {
+                setForm(
+                  form.demo
+                    ? exampleTrip()
+                    : { ...exampleTrip(), cargoWeightLb: "30000", demo: true },
+                );
+                setFormError(null);
+              }}
               error={formError}
               pending={analyze.isPending}
             />
@@ -276,7 +285,16 @@ export function DispatchScreen() {
               onSelectRoute={selectRoute}
               onOpenRoute={() => goTo("route")}
               onOpenWeather={() => goTo("weather")}
-              onEditTrip={() => goTo("planner")}
+              onEditTrip={() => {
+                setFormError(null);
+                goTo("planner");
+              }}
+              onRetryWeather={() => {
+                setFormError(null);
+                analyze.mutate(analysis.trip);
+              }}
+              retrying={analyze.isPending}
+              retryError={formError}
             />
           ) : view === "weather" ? (
             <WeatherView

@@ -17,6 +17,7 @@ export interface TripRequest {
   departureAt: string;
   cargoWeightLb: number;
   checkpointSpacingMi: CheckpointSpacingMi;
+  demo?: boolean;
 }
 
 export interface Place {
@@ -65,8 +66,11 @@ export interface RouteOption {
   durationMin: number;
   arrivalAt: string;
   arrivalTimeZone: string;
-  severeMiles: number;
-  highMiles?: number;
+  severeMiles: number | null;
+  highMiles?: number | null;
+  averageRisk?: number | null;
+  weatherUnavailable?: boolean;
+  checkpointCount?: number;
   truckRestriction?: boolean;
   noTravel: boolean;
   geometry: LngLat[];

@@ -107,7 +107,7 @@ def weather_point(point):
     return round(lng, 3), round(lat, 3)
 
 
-def forecasts(points, until):
+def forecasts(points, until, *, allow_partial=False):
     today = datetime.now(timezone.utc).date()
     days = (until.date() - today).days + 2
     if days > 16:
@@ -134,15 +134,34 @@ def forecasts(points, until):
             "past_days": 1,
         }, "Open-Meteo")
         results = [data] if isinstance(data, dict) else data
-        if len(results) != len(batch) or any("hourly" not in item for item in results):
+        if not isinstance(results, list) or len(results) != len(batch):
             raise PlannerFailure("Open-Meteo returned incomplete forecast data.")
-        return {keys[point]: item for point, item in zip(batch, results)}
+        items = {
+            keys[point]: item for point, item in zip(batch, results)
+            if isinstance(item, dict) and isinstance(item.get("hourly"), dict) and item["hourly"].get("time")
+        }
+        if not allow_partial and len(items) != len(batch):
+            raise PlannerFailure("Open-Meteo returned incomplete forecast data.")
+        return items
 
     batches = [missing[i:i + 32] for i in range(0, len(missing), 32)]
     if batches:
         with ThreadPoolExecutor(max_workers=2) as executor:
             for i in range(0, len(batches), 2):
-                for items in executor.map(fetch, batches[i:i + 2]):
+                if allow_partial and cache.get(WEATHER_COOLDOWN_KEY):
+                    break
+                pending = [executor.submit(fetch, batch) for batch in batches[i:i + 2]]
+                failures = 0
+                for request in pending:
+                    try:
+                        items = request.result()
+                    except PlannerFailure:
+                        if not allow_partial:
+                            raise
+                        failures += 1
+                        continue
                     found.update(items)
                     cache.set_many(items, timeout=1800)
-    return {point: found[key] for point, key in keys.items()}
+                if failures == len(pending):
+                    break
+    return {point: found[key] for point, key in keys.items() if key in found}

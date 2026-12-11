@@ -1,32 +1,92 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from hashlib import sha256
 from math import ceil, floor
+
+from django.core.cache import cache
+
+from .demo import demo_forecasts, demo_plan
 
 from .providers import PlannerFailure, candidate_routes, forecasts, geocode, weather_point
 from .risk import LEVELS, assess, exposure, weather_at
-from .route import METERS_PER_MILE, Route
+from .route import METERS_PER_MILE, Route, distance
+
+
+def same_path(a, b):
+    if a.points == b.points:
+        return True
+    length = max(a.meters[-1], b.meters[-1])
+    if abs(a.meters[-1] - b.meters[-1]) > max(250, 0.02 * length):
+        return False
+    # Compare the paths at regular distances, independent of polyline vertex spacing.
+    intervals = min(500, max(12, ceil(length / 1600)))
+    return all(
+        distance(a.sample(a.meters[-1] * i / intervals)[0], b.sample(b.meters[-1] * i / intervals)[0]) < 250
+        for i in range(intervals + 1)
+    )
+
+
+def truck_plan(origin_query, destination_query, departure):
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        origin, destination = executor.map(geocode, (origin_query, destination_query))
+    if origin["coordinates"] == destination["coordinates"]:
+        raise PlannerFailure("Choose two different locations.", "invalid_trip", 422)
+
+    routes = []
+
+    def add_routes(candidates):
+        for candidate in candidates:
+            route = Route.from_here(candidate, f"Truck route {chr(65 + len(routes))}")
+            if route.meters[-1] > 0 and not any(same_path(route, other) for other in routes):
+                routes.append(route)
+                if len(routes) == 3:
+                    break
+
+    add_routes(candidate_routes(origin, destination, departure))
+    if len(routes) < 3:
+        try:
+            shorter = candidate_routes(origin, destination, departure, routingMode="short")
+        except PlannerFailure:
+            if not routes:
+                raise
+        else:
+            add_routes(shorter)
+    if not routes:
+        raise PlannerFailure("HERE found no truck route for this trip.", "invalid_trip", 422)
+    return origin, destination, routes
+
+
+def ranking_key(exposures, miles, seconds, route_id):
+    _, moderate, high, severe, blocked = exposures
+    average = (moderate + 2 * high + 3 * severe + 4 * blocked) / miles
+    return severe, high, average, seconds, route_id
 
 
 def analyze(trip, departure):
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        origin, destination = executor.map(geocode, (trip["origin"], trip["destination"]))
-    if origin["coordinates"] == destination["coordinates"]:
-        raise PlannerFailure("Choose two different locations.", "invalid_trip", 422)
-    raw = candidate_routes(origin, destination, departure)
-    routes = []
-    for i, candidate in enumerate(raw[:3]):
-        route = Route.from_here(candidate, f"Truck route {chr(65 + i)}")
-        if route.meters[-1] > 0 and not any(route.points == other.points for other in routes):
-            routes.append(route)
-    if not routes:
-        raise PlannerFailure("HERE found no truck route for this trip.", "invalid_trip", 422)
+    simulated = trip.get("demo", False)
+    if simulated:
+        origin, destination, routes = demo_plan()
+    else:
+        inputs = (trip["origin"], trip["destination"], departure)
+        key = "dispatch-roads:" + sha256(repr(inputs).encode()).hexdigest()
+        origin, destination, routes = cache.get_or_set(key, lambda: truck_plan(*inputs), timeout=900)
 
     sampled = [route.checkpoints(trip["checkpointSpacingMi"]) for route in routes]
     points = [point for samples in sampled for point, _, _ in samples]
     if len(points) > 1200:
         raise PlannerFailure("This trip exceeds the forecast sampling limit. Try wider checkpoint spacing.", "invalid_trip", 422)
     last_arrival = departure + timedelta(seconds=max(route.seconds[-1] for route in routes))
-    data = forecasts(points, last_arrival)
+    if simulated:
+        data = demo_forecasts(points, departure, last_arrival)
+    else:
+        try:
+            data = forecasts(points, last_arrival, allow_partial=True)
+        except PlannerFailure:
+            data = {}
+
+    def zone(point):
+        return data.get(weather_point(point), {}).get("timezone") or "UTC"
+
     cargo = trip["cargoWeightLb"]
     options, ranks = [], {}
     for i, (route, samples) in enumerate(zip(routes, sampled)):
@@ -34,42 +94,50 @@ def analyze(trip, departure):
         checkpoints = []
         for j, (point, seconds, mile) in enumerate(samples):
             instant = departure + timedelta(seconds=seconds)
-            forecast = data[weather_point(point)]
-            reading = weather_at(forecast, instant)
+            try:
+                reading = weather_at(data[weather_point(point)], instant)
+            except (PlannerFailure, KeyError, TypeError, ValueError, IndexError):
+                continue
             checkpoints.append({
                 "id": f"{route_id}-{j}", "mile": mile, "coordinates": point,
-                "arrivalAt": instant.isoformat(), "timeZone": forecast["timezone"], "weather": reading,
+                "arrivalAt": instant.isoformat(), "timeZone": zone(point), "weather": reading,
                 "cargoWeightLb": cargo, "assessment": assess(reading, cargo),
             })
-        distance = route.meters[-1] / METERS_PER_MILE
-        low, moderate, high, severe, blocked = exposure(checkpoints)
-        average = (moderate + 2 * high + 3 * severe + 4 * blocked) / distance
-        no_travel = blocked > 0 or route.restricted
-        worst = max(checkpoints, key=lambda p: LEVELS.index(p["assessment"]["level"]))
-        ranks[route_id] = (no_travel, severe, high, average, route.seconds[-1], route_id)
+        miles = route.meters[-1] / METERS_PER_MILE
+        incomplete = len(checkpoints) != len(samples)
+        no_travel = route.restricted or any(p["assessment"]["level"] == "no_travel" for p in checkpoints)
+        metrics = None if incomplete else ranking_key(exposure(checkpoints), miles, route.seconds[-1], route_id)
+        worst = max(checkpoints, key=lambda p: LEVELS.index(p["assessment"]["level"]), default=None)
+        ranks[route_id] = (no_travel, incomplete, *(metrics or (0, 0, 0, route.seconds[-1], route_id)))
         options.append({
-            "id": route_id, "name": route.name, "distanceMi": distance,
+            "id": route_id, "name": route.name, "distanceMi": miles,
             "durationMin": round(route.seconds[-1] / 60),
-            "arrivalAt": checkpoints[-1]["arrivalAt"], "arrivalTimeZone": checkpoints[-1]["timeZone"],
-            "severeMiles": round(severe, 2), "highMiles": round(high, 2),
-            "averageRisk": round(average, 2), "noTravel": no_travel, "truckRestriction": route.restricted,
+            "arrivalAt": (departure + timedelta(seconds=route.seconds[-1])).isoformat(),
+            "arrivalTimeZone": zone(samples[-1][0]),
+            "severeMiles": round(metrics[0], 2) if metrics else None,
+            "highMiles": round(metrics[1], 2) if metrics else None,
+            "averageRisk": round(metrics[2], 2) if metrics else None,
+            "weatherUnavailable": incomplete, "checkpointCount": len(samples),
+            "noTravel": no_travel, "truckRestriction": route.restricted,
             "geometry": route.points, "labelCoordinates": route.sample(route.meters[-1] * (0.35 + 0.17 * i))[0],
-            "checkpoints": checkpoints, "highestRiskCheckpointMile": worst["mile"],
+            "checkpoints": checkpoints, "highestRiskCheckpointMile": worst["mile"] if worst else None,
         })
     options.sort(key=lambda route: ranks[route["id"]])
     for i, option in enumerate(options, 1):
         option["rank"] = i
 
-    best = options[0]
-    recommended = None if best["noTravel"] else best["id"]
     eligible = [option for option in options if not option["noTravel"]]
+    incomplete = any(option["weatherUnavailable"] for option in eligible)
+    recommended = eligible[0]["id"] if eligible and not incomplete else None
     metrics = ["estimated Severe miles", "estimated High miles", "distance-weighted average risk", "estimated drive time"]
-    if recommended is None:
-        summary = "No route is recommended for this departure."
+    if not eligible:
+        summary = "No recommended route. Every option has a No Travel checkpoint or a critical truck restriction."
+    elif incomplete:
+        summary = "No recommended route. Forecast coverage is incomplete for the available options."
     elif len(eligible) == 1:
         summary = f"Route {recommended} is the only eligible option returned."
     else:
-        best_rank, next_rank = (ranks[option["id"]][1:5] for option in eligible[:2])
+        best_rank, next_rank = (ranks[option["id"]][2:6] for option in eligible[:2])
         deciding_metric = next((label for label, a, b in zip(metrics, best_rank, next_rank) if a != b), None)
         summary = (
             f"Route {recommended} ranks first by {deciding_metric}."
@@ -82,14 +150,12 @@ def analyze(trip, departure):
         elif option["noTravel"]:
             checkpoint = next(p for p in option["checkpoints"] if p["assessment"]["level"] == "no_travel")
             notes.append(f"Route {option['id']} has a No Travel checkpoint at mile {checkpoint['mile']:.1f}.")
-    if len(options) < 3:
-        notes.append(f"HERE returned {len(options)} distinct truck route option{'s' if len(options) != 1 else ''}.")
     return {
         "trip": trip,
-        "origin": {**origin, "timeZone": data[weather_point(sampled[0][0][0])]["timezone"]},
-        "destination": {**destination, "timeZone": data[weather_point(sampled[0][-1][0])]["timezone"]},
+        "origin": {**origin, "timeZone": zone(sampled[0][0][0])},
+        "destination": {**destination, "timeZone": zone(sampled[0][-1][0])},
         "routes": options, "recommendedRouteId": recommended,
-        "explanation": {"summary": summary, "points": notes}, "simulated": False,
+        "explanation": {"summary": summary, "points": notes}, "simulated": simulated,
     }
 
 
@@ -111,7 +177,9 @@ def corridor(result, departure):
             break
         step *= 2
     centers = [((x + 0.5) * step, (y + 0.5) * step) for x, y in sorted(grid)]
-    data = forecasts(centers, departure + timedelta(hours=48))
+    until = departure + timedelta(hours=48)
+    simulated = result["trip"].get("demo", False)
+    data = demo_forecasts(centers, departure, until) if simulated else forecasts(centers, until)
     times = [departure + timedelta(hours=i) for i in range(49)]
     cargo = result["trip"]["cargoWeightLb"]
     cells = []
@@ -119,4 +187,4 @@ def corridor(result, departure):
         forecast = data[weather_point(point)]
         cells.append({"id": f"{x}:{y}", "bounds": [x * step, y * step, (x + 1) * step, (y + 1) * step],
                       "hourly": [assess(weather_at(forecast, instant), cargo)["level"] for instant in times]})
-    return {"maxHour": 48, "cells": cells, "simulated": False}
+    return {"maxHour": 48, "cells": cells, "simulated": simulated}
