@@ -8,7 +8,7 @@ from django.test import SimpleTestCase
 
 from .analysis import corridor
 from .demo import demo_plan
-from .nws import wind_forecasts
+from .nws import grid_reading, wind_forecasts
 from .providers import WEATHER_COOLDOWN_KEY, weather_point
 
 
@@ -65,3 +65,16 @@ class CorridorFallbackTests(SimpleTestCase):
         times = [self.departure, self.departure + timedelta(hours=1)]
         with patch("planner.nws._periods", return_value=[self.period]):
             self.assertEqual(wind_forecasts([(-90, 39)], times, 30_000), [["severe", None]])
+
+
+    def test_nonzero_or_missing_accumulation_stays_unavailable(self):
+        start = self.departure - timedelta(hours=1)
+        end = self.departure + timedelta(hours=5)
+        wind = [(start, end, 32.18688)]
+        dry = [(start, end, 0)]
+        for rain, snow in [([(start, end, 3)], dry), (dry, []), (dry, [(start, end, 3)])]:
+            with self.subTest(rain=rain, snow=snow):
+                reading, _ = grid_reading((wind, rain, snow, "UTC"), self.departure)
+                self.assertEqual(reading["windMph"], 20)
+                self.assertIsNone(reading["rainInPerHr"])
+                self.assertIsNone(reading["snowInPerHr"])

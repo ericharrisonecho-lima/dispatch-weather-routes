@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 from django.core.cache import cache
 from django.test import SimpleTestCase
 
-from .providers import PlannerFailure, forecasts, request_json
+from .providers import PlannerFailure, forecasts, geocode, request_json
 
 
 class ForecastProviderTests(SimpleTestCase):
@@ -44,3 +44,16 @@ class ForecastProviderTests(SimpleTestCase):
             forecasts([point], now + timedelta(days=3))
             forecasts([point], now + timedelta(days=1))
             open_url.assert_called_once()
+
+
+    def test_unqualified_city_with_multiple_exact_matches_requires_confirmation(self):
+        items = [{"title": f"Springfield, {state}, United States", "address": {"city": "Springfield"},
+                  "position": {"lng": -89.6, "lat": 39.8}} for state in ("IL", "MO")]
+        with patch("planner.providers.here", return_value={"items": items}) as here:
+            with self.assertRaises(PlannerFailure) as error:
+                geocode("Springfield")
+            self.assertEqual(error.exception.code, "ambiguous_location")
+            self.assertEqual(error.exception.details["choices"], [item["title"] for item in items])
+            self.assertEqual(here.call_args.args[1]["limit"], 5)
+            self.assertEqual(geocode("Springfield, IL")["name"], items[0]["title"])
+            self.assertEqual(here.call_args.args[1]["limit"], 1)

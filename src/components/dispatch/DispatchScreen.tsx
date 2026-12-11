@@ -10,6 +10,7 @@ import {
   RISK_LEVELS,
   planner,
   type Checkpoint,
+  type LocationChoices,
   type RiskLevel,
   type RouteAnalysis,
   type TripRequest,
@@ -72,6 +73,7 @@ export function DispatchScreen() {
       setForm((value) => (value === SAMPLE_TRIP ? exampleTrip() : value));
   }, []);
   const [formError, setFormError] = useState<string | null>(null);
+  const [locationChoices, setLocationChoices] = useState<LocationChoices | null>(null);
   const [analysis, setAnalysis] = useState<RouteAnalysis | null>(null);
   const [checkingWeather, setCheckingWeather] = useState(false);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
@@ -112,6 +114,11 @@ export function DispatchScreen() {
     },
     onSettled: () => setCheckingWeather(false),
     onError: (error) => {
+      if (error instanceof PlannerError && error.locationChoices) {
+        setLocationChoices(error.locationChoices);
+        setView("planner");
+        return;
+      }
       setFormError(
         error instanceof PlannerError
           ? error.message
@@ -169,6 +176,7 @@ export function DispatchScreen() {
       return;
     }
     setFormError(null);
+    setLocationChoices(null);
     analyze.mutate({
       trip: {
         origin: form.origin,
@@ -311,13 +319,25 @@ export function DispatchScreen() {
           {view === "planner" || !analysis || !selectedRoute ? (
             <PlannerView
               form={form}
-              onChange={(patch) => setForm((current) => ({ ...current, ...patch }))}
+              onChange={(patch) => {
+                if (
+                  patch.origin !== undefined ||
+                  patch.destination !== undefined ||
+                  patch.demo !== undefined
+                ) {
+                  setLocationChoices(null);
+                }
+                setForm((current) => ({ ...current, ...patch }));
+              }}
+              locationChoices={locationChoices}
               onSubmit={submitTrip}
               onUseSample={() => {
+                setLocationChoices(null);
                 setForm(exampleTrip());
                 setFormError(null);
               }}
               onToggleDemo={() => {
+                setLocationChoices(null);
                 setForm(
                   form.demo
                     ? exampleTrip()
@@ -376,6 +396,7 @@ export function DispatchScreen() {
             <RouteView
               route={selectedRoute}
               spacing={analysis.trip.checkpointSpacingMi}
+              departureAt={analysis.trip.departureAt}
               onBack={() => goTo("briefing")}
               onOpenCheckpoint={openCheckpoint}
               onEditTrip={() => goTo("planner")}

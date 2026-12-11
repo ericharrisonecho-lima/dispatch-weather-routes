@@ -62,7 +62,7 @@ def planner_response(request, stage):
         response["Server-Timing"] = f"{stage};dur={(perf_counter() - started) * 1000:.1f}"
         return response
     except PlannerFailure as exc:
-        return JsonResponse({"code": exc.code, "message": str(exc)}, status=exc.status)
+        return JsonResponse({"code": exc.code, "message": str(exc), **exc.details}, status=exc.status)
     except (KeyError, TypeError, ValueError, IndexError, StopIteration):
         return JsonResponse({"code": "unavailable", "message": "A provider returned unexpected routing or forecast data."}, status=502)
 

@@ -3,6 +3,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from hashlib import sha256
 from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -15,10 +16,11 @@ WEATHER_COOLDOWN_KEY = "dispatch-open-meteo-cooldown"
 
 
 class PlannerFailure(Exception):
-    def __init__(self, message, code="unavailable", status=503):
+    def __init__(self, message, code="unavailable", status=503, **details):
         super().__init__(message)
         self.code = code
         self.status = status
+        self.details = details
 
 
 def weather_rate_limit():
@@ -70,12 +72,20 @@ def here(url, params):
 
 
 def geocode(query):
-    key = f"dispatch-geocode:{query.casefold()}"
+    key = "dispatch-geocode:" + sha256(query.casefold().encode()).hexdigest()
     if result := cache.get(key):
         return result
-    data = here("https://geocode.search.hereapi.com/v1/geocode", {"q": query, "limit": 1, "lang": "en-US"})
+    qualified = "," in query or any(character.isdigit() for character in query)
+    data = here("https://geocode.search.hereapi.com/v1/geocode", {
+        "q": query, "limit": 1 if qualified else 5, "lang": "en-US",
+    })
     if not data.get("items"):
         raise PlannerFailure(f"HERE could not find “{query}”. Try adding a state or country.", "unsupported_location", 422)
+    if not qualified:
+        exact = list(dict.fromkeys(item["title"] for item in data["items"]
+                                  if item.get("address", {}).get("city", "").casefold() == query.casefold()))
+        if len(exact) > 1:
+            raise PlannerFailure("Choose a matching city.", "ambiguous_location", 422, choices=exact)
     place = data["items"][0]
     position = place["position"]
     result = {"name": place["title"], "coordinates": (position["lng"], position["lat"])}
@@ -122,8 +132,13 @@ def forecasts(points, until, *, allow_partial=False):
         or found[keys[point]]["hourly"]["time"][-1] < until.timestamp()
     ]
 
+    api_key = os.environ.get("OPEN_METEO_API_KEY", "").strip()
+    url = ("https://customer-api.open-meteo.com/v1/forecast" if api_key
+           else "https://api.open-meteo.com/v1/forecast")
+
     def fetch(batch):
-        data = request_json("https://api.open-meteo.com/v1/forecast", {
+        data = request_json(url, {
+            **({"apikey": api_key} if api_key else {}),
             "longitude": ",".join(str(lng) for lng, _ in batch),
             "latitude": ",".join(str(lat) for _, lat in batch),
             "hourly": "wind_speed_10m,rain,showers,snowfall",

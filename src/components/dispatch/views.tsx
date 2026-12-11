@@ -12,6 +12,7 @@ import {
   planner,
   type Checkpoint,
   type CheckpointSpacingMi,
+  type LocationChoices,
   type RiskLevel,
   type RouteAnalysis,
   type RouteOption,
@@ -85,6 +86,7 @@ const SPACING_OPTIONS: CheckpointSpacingMi[] = [10, 25, 50];
 export function PlannerView({
   form,
   onChange,
+  locationChoices,
   onSubmit,
   onUseSample,
   onToggleDemo,
@@ -93,6 +95,7 @@ export function PlannerView({
 }: {
   form: TripForm;
   onChange: (patch: Partial<TripForm>) => void;
+  locationChoices: LocationChoices | null;
   onSubmit: () => void;
   onUseSample: () => void;
   onToggleDemo: () => void;
@@ -149,6 +152,25 @@ export function PlannerView({
           onChange={(e) => onChange({ destination: e.target.value })}
         />
       </div>
+      {locationChoices ? (
+        <fieldset className="space-y-1.5 rounded-lg border border-border p-2.5">
+          <legend className="px-1 text-sm font-medium">
+            Choose your {locationChoices.field === "origin" ? "origin" : "destination"}
+          </legend>
+          {locationChoices.choices.map((choice) => (
+            <Button
+              key={choice}
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-full justify-start"
+              onClick={() => onChange({ [locationChoices.field]: choice })}
+            >
+              {choice}
+            </Button>
+          ))}
+        </fieldset>
+      ) : null}
       <div className="grid grid-cols-2 gap-3">
         <div className="min-w-0 space-y-1.5">
           <Label htmlFor="trip-date">Departure date</Label>
@@ -242,6 +264,13 @@ export function PlannerView({
 }
 
 /* ───────────────────────── 2. Dispatch Briefing ───────────────────────── */
+
+function routeEta(route: RouteOption, departureAt: string) {
+  const zone = route.arrivalTimeZone;
+  const clock = formatClock(route.arrivalAt, zone);
+  const day = formatDay(route.arrivalAt, zone);
+  return day === formatDay(departureAt, zone) ? clock : `${day}, ${clock}`;
+}
 
 function SevereSummary({ route }: { route: RouteOption }) {
   if (route.truckRestriction) return <span className="text-no-travel">Truck restriction</span>;
@@ -403,7 +432,7 @@ export function BriefingView({
                   <span className="font-medium text-foreground">
                     {formatDuration(route.durationMin)}
                   </span>
-                  <span>ETA {formatClock(route.arrivalAt, route.arrivalTimeZone)}</span>
+                  <span>ETA {routeEta(route, analysis.trip.departureAt)}</span>
                   <span>{reading.format(route.distanceMi)} mi</span>
                   {checkingWeather ? null : <SevereSummary route={route} />}
                   {!checkingWeather &&
@@ -483,12 +512,14 @@ function Stat({ label, children }: { label: string; children: ReactNode }) {
 export function RouteView({
   route,
   spacing,
+  departureAt,
   onBack,
   onOpenCheckpoint,
   onEditTrip,
 }: {
   route: RouteOption;
   spacing: CheckpointSpacingMi;
+  departureAt: string;
   onBack: () => void;
   onOpenCheckpoint: (mile: number) => void;
   onEditTrip: () => void;
@@ -504,7 +535,7 @@ export function RouteView({
         </span>
       </ViewHeading>
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl bg-muted p-3">
-        <Stat label="ETA">{formatClock(route.arrivalAt, route.arrivalTimeZone)}</Stat>
+        <Stat label="ETA">{routeEta(route, departureAt)}</Stat>
         <Stat label="Duration">{formatDuration(route.durationMin)}</Stat>
         <Stat label="Distance">{reading.format(route.distanceMi)} mi</Stat>
         <Stat label="Exposure">
@@ -636,6 +667,11 @@ export function CheckpointView({
         </Stat>
         <Stat label="Cargo">{number.format(checkpoint.cargoWeightLb)} lb</Stat>
       </dl>
+      {checkpoint.source === "nws_grid" ? (
+        <p className="text-sm text-muted-foreground">
+          National Weather Service grid forecast. No rain or snow is forecast for this period.
+        </p>
+      ) : null}
       {windOnly ? (
         <p className="text-sm text-muted-foreground">
           NWS wind forecast for this checkpoint. Rain and snow are unavailable.

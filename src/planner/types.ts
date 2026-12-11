@@ -60,7 +60,7 @@ export interface ForecastCheckpoint extends PlannedCheckpoint {
     rainInPerHr: number | null;
     snowInPerHr: number | null;
   };
-  source?: "nws_wind";
+  source?: "nws_wind" | "nws_grid";
   assessment: RiskAssessment;
 }
 
@@ -128,11 +128,21 @@ export interface CorridorWeather {
   simulated: boolean;
 }
 
-export type PlannerErrorCode = "unsupported_location" | "invalid_trip" | "unavailable";
+export type PlannerErrorCode =
+  "unsupported_location" | "ambiguous_location" | "invalid_trip" | "unavailable";
+
+export interface LocationChoices {
+  field: "origin" | "destination";
+  choices: string[];
+}
 
 export class PlannerError extends Error {
   readonly code: PlannerErrorCode;
-  constructor(code: PlannerErrorCode, message: string) {
+  constructor(
+    code: PlannerErrorCode,
+    message: string,
+    readonly locationChoices?: LocationChoices,
+  ) {
     super(message);
     this.name = "PlannerError";
     this.code = code;

@@ -1,12 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
-from math import ceil, floor
+from math import ceil, cos, floor, radians
 
 from django.core.cache import cache
 
 from .demo import demo_forecasts, demo_plan
-from .nws import wind_at, wind_forecasts, wind_windows
+from .nws import grid_reading, grid_windows, wind_at, wind_forecasts, wind_windows
 
 from .providers import PlannerFailure, candidate_routes, forecasts, geocode, weather_point
 from .risk import LEVELS, assess, assess_wind, exposure, weather_at
@@ -19,17 +19,47 @@ def same_path(a, b):
     length = max(a.meters[-1], b.meters[-1])
     if abs(a.meters[-1] - b.meters[-1]) > max(250, 0.02 * length):
         return False
-    # Compare the paths at regular distances, independent of polyline vertex spacing.
-    intervals = min(500, max(12, ceil(length / 1600)))
-    return all(
-        distance(a.sample(a.meters[-1] * i / intervals)[0], b.sample(b.meters[-1] * i / intervals)[0]) < 250
-        for i in range(intervals + 1)
-    )
+    # Measure proximity in both directions, independent of polyline alignment or speed.
+    radius = 250
+    longitude_scale = 111_320 * cos(radians((a.points[0][1] + a.points[-1][1]) / 2))
+
+    def points(route):
+        count = max(1, ceil(route.meters[-1] / 150))
+        for i in range(count + 1):
+            (lng, lat), _ = route.sample(route.meters[-1] * i / count)
+            yield lng * longitude_scale, lat * 111_320
+
+    def coverage(source, target):
+        cells = {}
+        for x, y in target:
+            cells.setdefault((floor(x / radius), floor(y / radius)), []).append((x, y))
+        within = 0
+        for x, y in source:
+            gx, gy = floor(x / radius), floor(y / radius)
+            within += any(
+                (x - u) ** 2 + (y - v) ** 2 <= radius ** 2
+                for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                for u, v in cells.get((gx + dx, gy + dy), ())
+            )
+        return within / len(source)
+
+    first, second = list(points(a)), list(points(b))
+    return coverage(first, second) >= 0.97 and coverage(second, first) >= 0.97
+
 
 
 def truck_plan(origin_query, destination_query, departure):
+    def resolve(query, field):
+        try:
+            return geocode(query)
+        except PlannerFailure as exc:
+            exc.details.setdefault("field", field)
+            raise
+
     with ThreadPoolExecutor(max_workers=2) as executor:
-        origin, destination = executor.map(geocode, (origin_query, destination_query))
+        origin = executor.submit(resolve, origin_query, "origin")
+        destination = executor.submit(resolve, destination_query, "destination")
+        origin, destination = origin.result(), destination.result()
     if origin["coordinates"] == destination["coordinates"]:
         raise PlannerFailure("Choose two different locations.", "invalid_trip", 422)
 
@@ -144,6 +174,7 @@ def analyze(trip, departure):
     cargo = trip["cargoWeightLb"]
     checkpoints_by_route = []
     fallback_by_route = []
+    missing_by_route = []
     for i, samples in enumerate(sampled):
         route_id = chr(65 + i)
         checkpoints, missing = [], []
@@ -168,26 +199,44 @@ def analyze(trip, departure):
                 if -125 <= lng <= -66 and 24 <= lat <= 50:
                     anchors[waypoint["id"]] = (waypoint, instant)
         fallback_by_route.append(anchors.values())
+        missing_by_route.append(missing if anchors else [])
 
+    all_missing = list(dict.fromkeys(
+        weather_point(checkpoint["coordinates"])
+        for missing in missing_by_route for checkpoint, _ in missing
+    ))
+    # Use exact NWS grid locations for smaller trips. Long trips keep a bounded wind fallback.
+    grid = grid_windows(all_missing) if 0 < len(all_missing) <= 12 else {}
     anchors = list(dict.fromkeys(
         weather_point(checkpoint["coordinates"])
         for fallback in fallback_by_route for checkpoint, _ in fallback
     ))[:12]
-    windows = wind_windows(anchors) if anchors else {}
+    windows = wind_windows(anchors) if anchors and not grid else {}
 
     options, ranks = [], {}
-    for i, (route, samples, checkpoints, fallback) in enumerate(zip(routes, sampled, checkpoints_by_route, fallback_by_route)):
+    for i, (route, samples, checkpoints, fallback) in enumerate(zip(routes, sampled, checkpoints_by_route, missing_by_route if grid else fallback_by_route)):
         route_id = chr(65 + i)
-        full = [point for point in checkpoints if point["assessment"] is not None]
         wind_only_count = 0
         for checkpoint, instant in fallback:
-            speed = wind_at(windows.get(weather_point(checkpoint["coordinates"]), ()), instant)
+            key = weather_point(checkpoint["coordinates"])
+            result = grid_reading(grid.get(key), instant)
+            if result:
+                reading, local_zone = result
+                checkpoint["timeZone"] = local_zone
+                if reading["rainInPerHr"] is not None:
+                    checkpoint.update(source="nws_grid", weather=reading, assessment=assess(reading, cargo))
+                    continue
+                speed = reading["windMph"]
+            else:
+                speed = wind_at(windows.get(key, ()), instant)
             if speed is not None:
                 checkpoint.update(
                     source="nws_wind", assessment=assess_wind(speed, cargo),
                     weather={"windMph": speed, "rainInPerHr": None, "snowInPerHr": None},
                 )
                 wind_only_count += 1
+        full = [point for point in checkpoints if point["assessment"] is not None
+                and point.get("source") != "nws_wind"]
         miles = route.meters[-1] / METERS_PER_MILE
         incomplete = len(full) != len(samples)
         no_travel = route.restricted or any(p["assessment"] and p["assessment"]["level"] == "no_travel" for p in checkpoints)
@@ -195,7 +244,7 @@ def analyze(trip, departure):
         worst = max(full, key=lambda p: LEVELS.index(p["assessment"]["level"]), default=None)
         ranks[route_id] = (no_travel, incomplete, *(metrics or (0, 0, 0, route.seconds[-1], route_id)))
         options.append({
-            **road_option(route, i, departure, zone(samples[-1][0])),
+            **road_option(route, i, departure, checkpoints[-1]["timeZone"]),
             "severeMiles": round(metrics[0], 2) if metrics else None,
             "highMiles": round(metrics[1], 2) if metrics else None,
             "averageRisk": round(metrics[2], 2) if metrics else None,
@@ -236,8 +285,8 @@ def analyze(trip, departure):
             notes.append(f"Route {option['id']} has a No Travel checkpoint at mile {checkpoint['mile']:.1f}{source}.")
     return {
         "trip": trip,
-        "origin": {**origin, "timeZone": zone(sampled[0][0][0])},
-        "destination": {**destination, "timeZone": zone(sampled[0][-1][0])},
+        "origin": {**origin, "timeZone": checkpoints_by_route[0][0]["timeZone"]},
+        "destination": {**destination, "timeZone": checkpoints_by_route[0][-1]["timeZone"]},
         "routes": options, "recommendedRouteId": recommended,
         "explanation": {"summary": summary, "points": notes}, "simulated": simulated,
     }

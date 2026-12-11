@@ -7,7 +7,7 @@ from django.core.cache import cache
 from django.test import SimpleTestCase
 from flexpolyline import encode
 
-from .analysis import analyze, corridor, ranking_key, truck_plan
+from .analysis import analyze, corridor, ranking_key, same_path, truck_plan
 from .providers import WEATHER_COOLDOWN_KEY, PlannerFailure, weather_point
 from .risk import assess, weather_at
 from .route import METERS_PER_MILE, Route
@@ -16,6 +16,9 @@ from .route import METERS_PER_MILE, Route
 class AnalysisTests(SimpleTestCase):
     def setUp(self):
         cache.clear()
+        grid = patch("planner.analysis.grid_windows", return_value={})
+        grid.start()
+        self.addCleanup(grid.stop)
 
     def test_threshold_boundaries(self):
         def risk(wind=0, cargo=0, rain=0, snow=0):
@@ -311,6 +314,35 @@ class AnalysisTests(SimpleTestCase):
                 self.assertTrue(all(p["assessment"] is None for p in roads["checkpoints"]))
                 self.assertEqual([p["arrivalAt"] for p in ranked["checkpoints"]],
                                  [p["arrivalAt"] for p in roads["checkpoints"]])
+
+    def test_nws_dry_grid_can_score_every_checkpoint(self):
+        departure = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(minute=0, second=0, microsecond=0)
+        candidate = self.candidate([(38, -90), (38, -89)])
+        start, end = departure - timedelta(hours=1), departure + timedelta(hours=2)
+
+        def windows(points):
+            return {point: ([(start, end, 32.18688)], [(start, end, 0)], [(start, end, 0)], "America/Chicago")
+                    for point in points}
+
+        with (patch("planner.analysis.geocode", side_effect=self.places()),
+              patch("planner.analysis.candidate_routes", side_effect=[[candidate], []]),
+              patch("planner.analysis.forecasts", return_value={}),
+              patch("planner.analysis.grid_windows", side_effect=windows)):
+            result = analyze(self.trip(departure), departure)
+        self.assertEqual(result["recommendedRouteId"], "A")
+        route = result["routes"][0]
+        self.assertEqual(route["fullWeatherCount"], 3)
+        self.assertEqual(route["arrivalTimeZone"], "America/Chicago")
+        self.assertTrue(all(p["source"] == "nws_grid" for p in route["checkpoints"]))
+
+    def test_overlap_dedup_accepts_short_deviations_but_keeps_real_alternatives(self):
+        main = self.candidate([(38, -90), (38, -89)])
+        detour = self.candidate([(38, -90), (38, -89.9),
+                                  (38.006, -89.895), (38, -89.89), (38, -89)])
+        alternative = self.candidate([(38, -90), (38.2, -89.5), (38, -89)])
+        route = Route.from_here(main, "Main")
+        self.assertTrue(same_path(route, Route.from_here(detour, "Minor deviation")))
+        self.assertFalse(same_path(route, Route.from_here(alternative, "Alternate")))
 
     @staticmethod
     def candidate(coordinates):

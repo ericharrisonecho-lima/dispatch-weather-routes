@@ -34,6 +34,8 @@ npm run dev
 Django runs from `backend/` on Render. Set `HERE_API_KEY` in the backend
 environment. For local Django development, also set `DJANGO_SECRET_KEY` to a
 local development value and use `CORS_ALLOWED_ORIGINS` for the frontend origin.
+If you already have an Open-Meteo subscription, set `OPEN_METEO_API_KEY` on
+Django to use its dedicated forecast endpoint.
 
 ```sh
 cd backend
@@ -52,5 +54,13 @@ Cargo weight applies to weather risk. Vehicle dimensions and gross vehicle
 weight are outside the input model. Forecast wind is interpolated between hours.
 Rain and snow use the forecast interval covering each passage time. Shared
 internal rain and snowfall thresholds go to the higher band. Miles and average
-risk are estimated between checkpoints. Unavailable forecasts produce an error.
-The corridor overlay samples a grid of up to 100 cells across 49 hourly positions.
+risk are estimated between checkpoints. The app keeps the checkpoint schedule
+when forecasts are unavailable and withholds a recommendation when eligible
+routes lack full weather coverage.
+
+For shorter US trips, the NWS fallback can score checkpoints where the forecast
+grid confirms zero precipitation and provides wind. Unresolved precipitation
+stays unavailable. Wind-only readings are labeled and can flag a No Travel
+condition, but they cannot establish route exposure totals. The corridor overlay
+samples up to 100 cells across 49 hourly positions, with a labeled NWS wind
+overlay when full forecast data is unavailable.

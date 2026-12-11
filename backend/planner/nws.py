@@ -1,7 +1,7 @@
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -70,3 +70,79 @@ def wind_forecasts(points, times, cargo):
          for instant in times]
         for point in points
     ]
+
+
+GRID_DATA_PATH = re.compile(r"https://api\.weather\.gov/gridpoints/[A-Z]{3}/-?\d+,-?\d+")
+INTERVAL = re.compile(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?")
+
+
+def _layer(grid, name, unit):
+    layer = grid.get(name, {})
+    if layer.get("uom") != unit:
+        return []
+    values = []
+    for entry in layer.get("values", []):
+        start, _, duration = entry["validTime"].partition("/")
+        span = INTERVAL.fullmatch(duration)
+        value = entry.get("value")
+        if not span or not isinstance(value, (int, float)) or not 0 <= value < float("inf"):
+            continue
+        start = datetime.fromisoformat(start)
+        days, hours, minutes = (int(part or 0) for part in span.groups())
+        values.append((start, start + timedelta(days=days, hours=hours, minutes=minutes), value))
+    return values
+
+
+def _grid_window(point):
+    lng, lat = point
+    try:
+        key = f"dispatch-nws-grid-point:{lat:.4f}:{lng:.4f}"
+        reference = cache.get(key)
+        if reference is None:
+            metadata = _get(f"{BASE_URL}/points/{lat:.4f},{lng:.4f}")
+            url = metadata["forecastGridData"]
+            if not isinstance(url, str) or not GRID_DATA_PATH.fullmatch(url):
+                return None
+            reference = (url, metadata.get("timeZone") or "UTC")
+            cache.set(key, reference, timeout=86400)
+        url, zone = reference
+        key = f"dispatch-nws-grid:{url}"
+        result = cache.get(key)
+        if result is None:
+            grid = _get(url)
+            result = (
+                _layer(grid, "windSpeed", "wmoUnit:km_h-1"),
+                _layer(grid, "quantitativePrecipitation", "wmoUnit:mm"),
+                _layer(grid, "snowfallAmount", "wmoUnit:mm"),
+            )
+            if result[0]:
+                cache.set(key, result, timeout=900)
+        return (*result, zone)
+    except (URLError, TimeoutError, OSError, TypeError, ValueError, KeyError):
+        return None
+
+
+def grid_windows(points):
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        return dict(zip(points, executor.map(_grid_window, points)))
+
+
+def grid_reading(window, instant):
+    if window is None:
+        return None
+    wind, rain, snow, zone = window
+    speed = wind_at(wind, instant)
+    if speed is None:
+        return None
+    reading_time = instant
+    if instant.minute == instant.second == instant.microsecond == 0:
+        reading_time -= timedelta(microseconds=1)
+    rain_mm, snow_mm = wind_at(rain, reading_time), wind_at(snow, reading_time)
+    # A zero accumulation explicitly covers its whole period. Nonzero multi-hour
+    # accumulations cannot establish the assessment's hourly rate.
+    dry = rain_mm == 0 and snow_mm == 0
+    return ({
+        "windMph": speed / 1.609344,
+        "rainInPerHr": 0 if dry else None,
+        "snowInPerHr": 0 if dry else None,
+    }, zone)

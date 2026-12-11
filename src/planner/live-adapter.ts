@@ -28,12 +28,20 @@ async function post<T>(path: string, trip: TripRequest): Promise<T> {
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {
     const code =
-      data?.code === "invalid_trip" || data?.code === "unsupported_location"
+      data?.code === "invalid_trip" ||
+      data?.code === "unsupported_location" ||
+      data?.code === "ambiguous_location"
         ? data.code
         : "unavailable";
     throw new PlannerError(
       code,
       data?.message ?? "The Dispatch API did not return a result. Try again shortly.",
+      code === "ambiguous_location" &&
+        (data.field === "origin" || data.field === "destination") &&
+        Array.isArray(data.choices) &&
+        data.choices.every((choice: unknown) => typeof choice === "string")
+        ? { field: data.field, choices: data.choices }
+        : undefined,
     );
   }
   return data as T;
