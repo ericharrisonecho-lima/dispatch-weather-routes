@@ -80,8 +80,11 @@ class Route:
         end = self.meters[-1]
         step = spacing_mi * METERS_PER_MILE
         count = int(end // step)
-        distances = [i * step for i in range(count + 1) if i * step < end - 0.01]
-        return [(*self.sample(meters), meters / METERS_PER_MILE) for meters in [*distances, end]]
+        checkpoints = [
+            (*self.sample(i * step), i * spacing_mi)
+            for i in range(count + 1) if i * step < end - 0.01
+        ]
+        return [*checkpoints, (*self.sample(end), end / METERS_PER_MILE)]
 
 
     def risk_segments(self, samples, checkpoints):

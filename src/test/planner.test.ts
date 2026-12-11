@@ -52,7 +52,7 @@ describe("sample trip analysis", () => {
     if (!checkpoint) return;
     expect(formatClock(checkpoint.arrivalAt, checkpoint.timeZone)).toBe("10:45 AM CT");
     expect(checkpoint.weather).toEqual({ windMph: 46, rainInPerHr: 0.04, snowInPerHr: 0 });
-    expect(checkpoint.assessment.level).toBe("no_travel");
+    expect(checkpoint.assessment?.level).toBe("no_travel");
     expect(routeC?.highestRiskCheckpointMile).toBe(175);
   });
 

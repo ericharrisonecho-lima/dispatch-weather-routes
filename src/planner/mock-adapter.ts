@@ -18,7 +18,7 @@ import { degreeDistance, measureLine, pointAtMile } from "./geo";
 import { RISK_LABEL, assessRisk, riskRank } from "./rules";
 import {
   PlannerError,
-  type Checkpoint,
+  type ForecastCheckpoint,
   type CorridorCell,
   type CorridorWeather,
   type LngLat,
@@ -101,7 +101,7 @@ type UnrankedRoute = Omit<RouteOption, "rank">;
 
 function buildRoute(fixture: RouteFixture, trip: TripRequest, departMs: number): UnrankedRoute {
   const line = measureLine(fixture.path, fixture.distanceMi);
-  const checkpoints: Checkpoint[] = [];
+  const checkpoints: ForecastCheckpoint[] = [];
   for (
     let mile = trip.checkpointSpacingMi;
     mile < fixture.distanceMi;
@@ -130,7 +130,7 @@ function buildRoute(fixture: RouteFixture, trip: TripRequest, departMs: number):
     if (level === "no_travel") noTravel = true;
   }
 
-  let highest: Checkpoint | null = null;
+  let highest: ForecastCheckpoint | null = null;
   for (const checkpoint of checkpoints) {
     if (!highest) {
       highest = checkpoint;
@@ -174,11 +174,13 @@ function describe(route: RouteOption, best: RouteOption): string {
       : `is ${duration(Math.abs(delta))} ${delta < 0 ? "faster" : "slower"}`;
   const label = `Route ${route.id} (${route.name})`;
   if (route.noTravel) {
-    const why = worst ? ` ${worst.assessment.reason} Worst checkpoint: mile ${worst.mile}.` : "";
+    const why = worst?.assessment
+      ? ` ${worst.assessment?.reason} Worst checkpoint: mile ${worst.mile}.`
+      : "";
     return `${label} is No Travel.${why}`;
   }
   if ((route.severeMiles ?? 0) > 0) {
-    return `${label} ${pace} but crosses ${route.severeMiles} Severe miles.${worst ? ` ${worst.assessment.reason}` : ""}`;
+    return `${label} ${pace} but crosses ${route.severeMiles} Severe miles.${worst?.assessment ? ` ${worst.assessment?.reason}` : ""}`;
   }
   return `${label} ${pace} with 0 Severe miles.`;
 }
@@ -191,7 +193,7 @@ function explain(routes: RouteOption[]): RouteAnalysis["explanation"] {
     ? "Every route has a No Travel segment for this load, so none is safe to dispatch"
     : (best.severeMiles ?? 0) > 0
       ? `Route ${best.id} (${best.name}) has the fewest Severe miles (${best.severeMiles})`
-      : `Route ${best.id} (${best.name}) is the safest option: 0 Severe miles${peak ? `, peaking at ${RISK_LABEL[peak.assessment.level]}` : ""}`;
+      : `Route ${best.id} (${best.name}) is the safest option: 0 Severe miles${peak?.assessment ? `, peaking at ${RISK_LABEL[peak.assessment.level]}` : ""}`;
   return {
     summary: `${exposure}. Routes are ranked by No Travel segments first, then Severe miles, then drive time.`,
     points: routes.slice(1).map((route) => describe(route, best)),

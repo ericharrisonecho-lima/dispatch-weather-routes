@@ -375,6 +375,7 @@ export function DispatchScreen() {
           ) : (
             <RouteView
               route={selectedRoute}
+              spacing={analysis.trip.checkpointSpacingMi}
               onBack={() => goTo("briefing")}
               onOpenCheckpoint={openCheckpoint}
               onEditTrip={() => goTo("planner")}

@@ -238,14 +238,17 @@ function checkpointElement(
   highest: boolean,
   onClick: () => void,
 ): HTMLElement {
-  const level = checkpoint.assessment.level;
+  const level = checkpoint.assessment?.level;
   const el = document.createElement("button");
   el.type = "button";
   const mile = Math.round(checkpoint.mile * 10) / 10;
-  const label =
-    checkpoint.source === "nws_wind" ? `${RISK_LABEL[level]} wind risk only` : RISK_LABEL[level];
+  const label = !level
+    ? "Weather unavailable"
+    : checkpoint.source === "nws_wind"
+      ? `${RISK_LABEL[level]} wind risk only`
+      : RISK_LABEL[level];
   el.setAttribute("aria-label", `Checkpoint mile ${mile}, ${label}`);
-  if (highest)
+  if (highest && level)
     el.setAttribute(
       "aria-label",
       `Highest risk, mile ${Math.round(checkpoint.mile * 10) / 10}, ${RISK_LABEL[level]}`,
@@ -255,20 +258,22 @@ function checkpointElement(
     "flex size-5 cursor-pointer items-center justify-center rounded-full border-2 shadow-sm focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50",
     level === "no_travel"
       ? "border-no-travel bg-card text-no-travel"
-      : checkpoint.source === "nws_wind"
-        ? "border-muted-foreground bg-card"
-        : cn("border-card", RISK_SWATCH[level]),
+      : !level
+        ? "size-2 border-muted-foreground bg-card"
+        : checkpoint.source === "nws_wind"
+          ? "border-muted-foreground bg-card"
+          : cn("border-card", RISK_SWATCH[level]),
     selected && "size-7 ring-3 ring-primary",
   );
   if (level === "no_travel") el.innerHTML = X_ICON;
-  if (highest) {
+  if (highest && level) {
     const label = document.createElement("span");
     label.className =
       "pointer-events-none absolute bottom-full mb-1 whitespace-nowrap rounded bg-card px-1.5 py-0.5 text-[10px] font-semibold text-foreground shadow-panel";
     label.textContent = `Highest risk · ${RISK_LABEL[level]}`;
     el.appendChild(label);
   }
-  el.style.zIndex = selected ? "3" : highest ? "2" : "1";
+  el.style.zIndex = selected ? "3" : highest ? "2" : level ? "1" : "0";
   el.addEventListener("click", (event) => {
     event.stopPropagation();
     onClick();

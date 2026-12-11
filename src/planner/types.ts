@@ -45,21 +45,32 @@ export interface RiskAssessment {
   reason: string;
 }
 
-export interface Checkpoint {
+interface PlannedCheckpoint {
   id: string;
   mile: number;
   coordinates: LngLat;
   /** Arrival instant, ISO 8601 in UTC. */
   arrivalAt: string;
   timeZone: string;
+  cargoWeightLb: number;
+}
+
+export interface ForecastCheckpoint extends PlannedCheckpoint {
   weather: Omit<WeatherReading, "rainInPerHr" | "snowInPerHr"> & {
     rainInPerHr: number | null;
     snowInPerHr: number | null;
   };
   source?: "nws_wind";
-  cargoWeightLb: number;
   assessment: RiskAssessment;
 }
+
+export type Checkpoint =
+  | ForecastCheckpoint
+  | (PlannedCheckpoint & {
+      source: "unavailable";
+      weather: null;
+      assessment: null;
+    });
 
 export interface RouteOption {
   id: string;

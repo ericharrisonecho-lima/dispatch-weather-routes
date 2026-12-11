@@ -87,6 +87,14 @@ def road_option(route, index, departure, zone="UTC"):
     }
 
 
+def planned_checkpoint(route_id, index, point, mile, instant, zone, cargo):
+    return {
+        "id": f"{route_id}-{index}", "mile": mile, "coordinates": point,
+        "arrivalAt": instant.isoformat(), "timeZone": zone, "cargoWeightLb": cargo,
+        "source": "unavailable", "weather": None, "assessment": None,
+    }
+
+
 def road_options(trip, departure):
     origin, destination, routes = plan_routes(trip, departure)
     demo = trip.get("demo", False)
@@ -94,10 +102,17 @@ def road_options(trip, departure):
     destination_zone = "America/Indiana/Indianapolis" if demo else "UTC"
     options = []
     for index, route in enumerate(routes):
+        route_id = chr(65 + index)
+        checkpoints = [
+            planned_checkpoint(route_id, j, point, mile, departure + timedelta(seconds=seconds),
+                               "UTC", trip["cargoWeightLb"])
+            for j, (point, seconds, mile) in enumerate(route.checkpoints(trip["checkpointSpacingMi"]))
+        ]
         options.append({
             **road_option(route, index, departure, destination_zone),
             "rank": index + 1, "severeMiles": None, "noTravel": route.restricted, "weatherUnavailable": True,
-            "checkpoints": [], "highestRiskCheckpointMile": None,
+            "checkpointCount": len(checkpoints), "fullWeatherCount": 0, "windOnlyCount": 0,
+            "checkpoints": checkpoints, "highestRiskCheckpointMile": None,
         })
     return {
         "trip": trip, "origin": {**origin, "timeZone": origin_zone},
@@ -134,16 +149,15 @@ def analyze(trip, departure):
         checkpoints, missing = [], []
         for j, (point, seconds, mile) in enumerate(samples):
             instant = departure + timedelta(seconds=seconds)
-            checkpoint = {
-                "id": f"{route_id}-{j}", "mile": mile, "coordinates": point,
-                "arrivalAt": instant.isoformat(), "timeZone": zone(point), "cargoWeightLb": cargo,
-            }
+            checkpoint = planned_checkpoint(route_id, j, point, mile, instant, zone(point), cargo)
+            checkpoints.append(checkpoint)
             try:
                 reading = weather_at(data[weather_point(point)], instant)
             except (PlannerFailure, KeyError, TypeError, ValueError, IndexError):
                 missing.append((checkpoint, instant))
             else:
-                checkpoints.append({**checkpoint, "weather": reading, "assessment": assess(reading, cargo)})
+                checkpoint.pop("source")
+                checkpoint.update(weather=reading, assessment=assess(reading, cargo))
         checkpoints_by_route.append(checkpoints)
         # Select exact checkpoints across the route, with shared endpoints deduplicated.
         anchors = {}
@@ -162,20 +176,21 @@ def analyze(trip, departure):
     windows = wind_windows(anchors) if anchors else {}
 
     options, ranks = [], {}
-    for i, (route, samples, full, fallback) in enumerate(zip(routes, sampled, checkpoints_by_route, fallback_by_route)):
+    for i, (route, samples, checkpoints, fallback) in enumerate(zip(routes, sampled, checkpoints_by_route, fallback_by_route)):
         route_id = chr(65 + i)
-        wind_only = []
+        full = [point for point in checkpoints if point["assessment"] is not None]
+        wind_only_count = 0
         for checkpoint, instant in fallback:
             speed = wind_at(windows.get(weather_point(checkpoint["coordinates"]), ()), instant)
             if speed is not None:
-                wind_only.append({
-                    **checkpoint, "source": "nws_wind", "assessment": assess_wind(speed, cargo),
-                    "weather": {"windMph": speed, "rainInPerHr": None, "snowInPerHr": None},
-                })
-        checkpoints = sorted([*full, *wind_only], key=lambda point: point["mile"])
+                checkpoint.update(
+                    source="nws_wind", assessment=assess_wind(speed, cargo),
+                    weather={"windMph": speed, "rainInPerHr": None, "snowInPerHr": None},
+                )
+                wind_only_count += 1
         miles = route.meters[-1] / METERS_PER_MILE
         incomplete = len(full) != len(samples)
-        no_travel = route.restricted or any(p["assessment"]["level"] == "no_travel" for p in checkpoints)
+        no_travel = route.restricted or any(p["assessment"] and p["assessment"]["level"] == "no_travel" for p in checkpoints)
         metrics = None if incomplete else ranking_key(exposure(full), miles, route.seconds[-1], route_id)
         worst = max(full, key=lambda p: LEVELS.index(p["assessment"]["level"]), default=None)
         ranks[route_id] = (no_travel, incomplete, *(metrics or (0, 0, 0, route.seconds[-1], route_id)))
@@ -185,7 +200,7 @@ def analyze(trip, departure):
             "highMiles": round(metrics[1], 2) if metrics else None,
             "averageRisk": round(metrics[2], 2) if metrics else None,
             "weatherUnavailable": incomplete, "checkpointCount": len(samples),
-            "fullWeatherCount": len(full), "windOnlyCount": len(wind_only),
+            "fullWeatherCount": len(full), "windOnlyCount": wind_only_count,
             "noTravel": no_travel,
             "riskSegments": route.risk_segments(samples, full),
             "checkpoints": checkpoints, "highestRiskCheckpointMile": worst["mile"] if worst else None,
@@ -216,7 +231,7 @@ def analyze(trip, departure):
         if option["truckRestriction"]:
             notes.append(f"Route {option['id']} has a critical truck routing notice from HERE.")
         elif option["noTravel"]:
-            checkpoint = next(p for p in option["checkpoints"] if p["assessment"]["level"] == "no_travel")
+            checkpoint = next(p for p in option["checkpoints"] if p["assessment"] and p["assessment"]["level"] == "no_travel")
             source = " based on the NWS wind forecast" if checkpoint.get("source") == "nws_wind" else ""
             notes.append(f"Route {option['id']} has a No Travel checkpoint at mile {checkpoint['mile']:.1f}{source}.")
     return {

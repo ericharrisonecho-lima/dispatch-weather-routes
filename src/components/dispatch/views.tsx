@@ -325,7 +325,7 @@ export function BriefingView({
       ? { minutes: best.durationMin - faster.durationMin, avoided, faster }
       : null;
   const evidence = tradeoff?.faster.checkpoints.find(
-    (point) => point.assessment.level === "severe",
+    (point) => point.assessment?.level === "severe",
   );
   return (
     <div className="space-y-3">
@@ -482,11 +482,13 @@ function Stat({ label, children }: { label: string; children: ReactNode }) {
 
 export function RouteView({
   route,
+  spacing,
   onBack,
   onOpenCheckpoint,
   onEditTrip,
 }: {
   route: RouteOption;
+  spacing: CheckpointSpacingMi;
   onBack: () => void;
   onOpenCheckpoint: (mile: number) => void;
   onEditTrip: () => void;
@@ -516,7 +518,7 @@ export function RouteView({
           {route.windOnlyCount ? ` NWS wind-only forecast at ${route.windOnlyCount} more.` : ""}
         </p>
       ) : null}
-      {highest ? (
+      {highest?.assessment ? (
         <section
           aria-labelledby="route-highest"
           className={cn(
@@ -552,7 +554,7 @@ export function RouteView({
           id="route-checkpoints"
           className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
         >
-          Checkpoints in order
+          {route.checkpoints.length} checkpoints · every {spacing} mi
         </h3>
         {route.checkpoints.length ? (
           <ol className="divide-y divide-border rounded-xl border border-border">
@@ -568,9 +570,15 @@ export function RouteView({
                     {formatClock(checkpoint.arrivalAt, checkpoint.timeZone)}
                   </span>
                   <span className="inline-flex items-center gap-1.5 text-xs font-medium">
-                    <RiskMark level={checkpoint.assessment.level} />
-                    {RISK_LABEL[checkpoint.assessment.level]}
-                    {checkpoint.source === "nws_wind" ? " wind" : ""}
+                    {checkpoint.assessment ? (
+                      <>
+                        <RiskMark level={checkpoint.assessment.level} />
+                        {RISK_LABEL[checkpoint.assessment.level]}
+                        {checkpoint.source === "nws_wind" ? " wind" : ""}
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">Weather unavailable</span>
+                    )}
                   </span>
                 </button>
               </li>
@@ -613,14 +621,16 @@ export function CheckpointView({
         , {formatDay(checkpoint.arrivalAt, checkpoint.timeZone)}
       </p>
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl bg-muted p-3">
-        <Stat label="Sustained wind">{reading.format(weather.windMph)} mph</Stat>
+        <Stat label="Sustained wind">
+          {weather ? `${reading.format(weather.windMph)} mph` : "Unavailable"}
+        </Stat>
         <Stat label="Rain">
-          {weather.rainInPerHr == null
+          {weather?.rainInPerHr == null
             ? "Unavailable"
             : `${reading.format(weather.rainInPerHr)} in/hr`}
         </Stat>
         <Stat label="Snowfall">
-          {weather.snowInPerHr == null
+          {weather?.snowInPerHr == null
             ? "Unavailable"
             : `${reading.format(weather.snowInPerHr)} in/hr`}
         </Stat>
@@ -631,27 +641,33 @@ export function CheckpointView({
           NWS wind forecast for this checkpoint. Rain and snow are unavailable.
         </p>
       ) : null}
-      <section
-        aria-labelledby="checkpoint-decision"
-        className={cn(
-          "space-y-1.5 rounded-xl border p-3",
-          assessment.level === "no_travel"
-            ? "border-no-travel/25 bg-no-travel-soft"
-            : "border-border",
-        )}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <h3
-            id="checkpoint-decision"
-            className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
-          >
-            {windOnly ? "Wind risk" : "Decision"}
-          </h3>
-          <RiskBadge level={assessment.level} />
-        </div>
-        <p className="text-sm font-semibold">{assessment.decision}</p>
-        <p className="text-sm text-muted-foreground">{assessment.reason}</p>
-      </section>
+      {assessment ? (
+        <section
+          aria-labelledby="checkpoint-decision"
+          className={cn(
+            "space-y-1.5 rounded-xl border p-3",
+            assessment.level === "no_travel"
+              ? "border-no-travel/25 bg-no-travel-soft"
+              : "border-border",
+          )}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3
+              id="checkpoint-decision"
+              className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+            >
+              {windOnly ? "Wind risk" : "Decision"}
+            </h3>
+            <RiskBadge level={assessment.level} />
+          </div>
+          <p className="text-sm font-semibold">{assessment.decision}</p>
+          <p className="text-sm text-muted-foreground">{assessment.reason}</p>
+        </section>
+      ) : (
+        <p className="rounded-lg bg-muted p-2.5 text-sm">
+          Weather unavailable at this checkpoint’s planned arrival.
+        </p>
+      )}
     </div>
   );
 }

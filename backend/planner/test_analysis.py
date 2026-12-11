@@ -208,7 +208,11 @@ class AnalysisTests(SimpleTestCase):
             result = analyze(self.trip(departure), departure)
         self.assertIsNone(result["recommendedRouteId"])
         self.assertEqual([r["weatherUnavailable"] for r in result["routes"]], [False, True])
-        self.assertEqual(len(result["routes"][1]["checkpoints"]), 2)
+        checkpoints = result["routes"][1]["checkpoints"]
+        self.assertEqual([point["mile"] for point in checkpoints[:-1]], [0, 25])
+        self.assertAlmostEqual(checkpoints[-1]["mile"], 50)
+        self.assertIsNone(checkpoints[1]["weather"])
+        self.assertIsNone(checkpoints[1]["assessment"])
 
     def test_road_response_precedes_weather_and_reuses_the_routing_plan(self):
         departure = (datetime.now(timezone.utc) + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
@@ -278,6 +282,35 @@ class AnalysisTests(SimpleTestCase):
             self.assertTrue(all(segment["level"] is None for segment in route["riskSegments"]))
             self.assertTrue(all(p["weather"]["rainInPerHr"] is None for p in route["checkpoints"]))
         self.assertIn("NWS wind", " ".join(result["explanation"]["points"]))
+
+    def test_long_route_keeps_every_planned_checkpoint_with_wind_only_fallback(self):
+        departure = datetime.now(timezone.utc) + timedelta(hours=1)
+        candidate = self.candidate([(34, -118), (39, -86)])
+        candidate["sections"][0]["summary"] = {"length": 2069.68 * METERS_PER_MILE, "duration": 110_280}
+
+        def wind(points):
+            window = [(departure, departure + timedelta(days=2), 20)]
+            return {point: window for point in points}
+
+        for spacing, count in ((10, 208), (25, 84), (50, 43)):
+            with (self.subTest(spacing=spacing),
+                  patch("planner.analysis.geocode", side_effect=self.places()),
+                  patch("planner.analysis.candidate_routes", side_effect=[[candidate], []]),
+                  patch("planner.analysis.forecasts", return_value={}),
+                  patch("planner.analysis.wind_windows", side_effect=wind)):
+                cache.clear()
+                trip = {**self.trip(departure), "checkpointSpacingMi": spacing}
+                roads = self.client.post("/api/route-options/", trip, content_type="application/json").json()["routes"][0]
+                ranked = analyze(trip, departure)["routes"][0]
+                self.assertEqual(ranked["checkpointCount"], count)
+                self.assertEqual(ranked["windOnlyCount"], 5)
+                self.assertEqual([p["mile"] for p in ranked["checkpoints"][:-1]],
+                                 list(range(0, 2070, spacing)))
+                self.assertAlmostEqual(ranked["checkpoints"][-1]["mile"], 2069.68)
+                self.assertEqual(sum(p["source"] == "unavailable" for p in ranked["checkpoints"]), count - 5)
+                self.assertTrue(all(p["assessment"] is None for p in roads["checkpoints"]))
+                self.assertEqual([p["arrivalAt"] for p in ranked["checkpoints"]],
+                                 [p["arrivalAt"] for p in roads["checkpoints"]])
 
     @staticmethod
     def candidate(coordinates):
