@@ -253,7 +253,14 @@ function SevereSummary({ route }: { route: RouteOption }) {
       </span>
     );
   }
-  if (route.weatherUnavailable) return <span className="font-medium">Weather unavailable</span>;
+  if (route.windOnlyCount)
+    return <span className="font-medium">Wind forecast · {route.windOnlyCount} checkpoints</span>;
+  if (route.weatherUnavailable)
+    return (
+      <span className="font-medium">
+        {route.fullWeatherCount ? "Partial forecast" : "Weather unavailable"}
+      </span>
+    );
   return (
     <span>
       {route.severeMiles} Severe mi
@@ -302,6 +309,7 @@ export function BriefingView({
   const missingWeather =
     analysis.routes.some((route) => route.weatherUnavailable) ||
     Boolean(retryError && !analysis.recommendedRouteId);
+  const hasWind = analysis.routes.some((route) => route.windOnlyCount);
   const best = analysis.routes.find((route) => route.id === analysis.recommendedRouteId);
   const faster =
     best &&
@@ -350,7 +358,11 @@ export function BriefingView({
           role="status"
           className="space-y-2 rounded-lg border border-border bg-muted p-3 text-sm"
         >
-          <p>Weather unavailable for some checkpoints. Route distances and ETAs are available.</p>
+          <p>
+            {hasWind
+              ? "Full weather coverage is limited. NWS wind forecasts are available at selected checkpoints."
+              : "Full weather coverage is unavailable. Route distances and ETAs are available."}
+          </p>
           {retryError ? <p>{retryError}</p> : null}
           <Button
             type="button"
@@ -359,7 +371,7 @@ export function BriefingView({
             onClick={onRetryWeather}
             disabled={retrying}
           >
-            {retrying ? "Retrying weather…" : "Retry weather"}
+            {retrying ? "Retrying weather…" : "Retry full forecast"}
           </Button>
         </div>
       ) : null}
@@ -499,8 +511,9 @@ export function RouteView({
       </dl>
       {route.weatherUnavailable ? (
         <p className="rounded-lg bg-muted p-2.5 text-sm">
-          Weather unavailable for part of this route. Forecasts cover {route.checkpoints.length} of{" "}
+          Full forecast at {route.fullWeatherCount ?? route.checkpoints.length} of{" "}
           {route.checkpointCount} checkpoints.
+          {route.windOnlyCount ? ` NWS wind-only forecast at ${route.windOnlyCount} more.` : ""}
         </p>
       ) : null}
       {highest ? (
@@ -557,6 +570,7 @@ export function RouteView({
                   <span className="inline-flex items-center gap-1.5 text-xs font-medium">
                     <RiskMark level={checkpoint.assessment.level} />
                     {RISK_LABEL[checkpoint.assessment.level]}
+                    {checkpoint.source === "nws_wind" ? " wind" : ""}
                   </span>
                 </button>
               </li>
@@ -584,6 +598,7 @@ export function CheckpointView({
   onEditTrip: () => void;
 }) {
   const { weather, assessment } = checkpoint;
+  const windOnly = checkpoint.source === "nws_wind";
   return (
     <div className="space-y-3">
       <BackButton onClick={onBack}>Route {route.id}</BackButton>
@@ -599,10 +614,23 @@ export function CheckpointView({
       </p>
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl bg-muted p-3">
         <Stat label="Sustained wind">{reading.format(weather.windMph)} mph</Stat>
-        <Stat label="Rain">{reading.format(weather.rainInPerHr)} in/hr</Stat>
-        <Stat label="Snowfall">{reading.format(weather.snowInPerHr)} in/hr</Stat>
+        <Stat label="Rain">
+          {weather.rainInPerHr == null
+            ? "Unavailable"
+            : `${reading.format(weather.rainInPerHr)} in/hr`}
+        </Stat>
+        <Stat label="Snowfall">
+          {weather.snowInPerHr == null
+            ? "Unavailable"
+            : `${reading.format(weather.snowInPerHr)} in/hr`}
+        </Stat>
         <Stat label="Cargo">{number.format(checkpoint.cargoWeightLb)} lb</Stat>
       </dl>
+      {windOnly ? (
+        <p className="text-sm text-muted-foreground">
+          NWS wind forecast for this checkpoint. Rain and snow are unavailable.
+        </p>
+      ) : null}
       <section
         aria-labelledby="checkpoint-decision"
         className={cn(
@@ -617,7 +645,7 @@ export function CheckpointView({
             id="checkpoint-decision"
             className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
           >
-            Decision
+            {windOnly ? "Wind risk" : "Decision"}
           </h3>
           <RiskBadge level={assessment.level} />
         </div>

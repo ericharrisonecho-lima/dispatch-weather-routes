@@ -52,7 +52,11 @@ export interface Checkpoint {
   /** Arrival instant, ISO 8601 in UTC. */
   arrivalAt: string;
   timeZone: string;
-  weather: WeatherReading;
+  weather: Omit<WeatherReading, "rainInPerHr" | "snowInPerHr"> & {
+    rainInPerHr: number | null;
+    snowInPerHr: number | null;
+  };
+  source?: "nws_wind";
   cargoWeightLb: number;
   assessment: RiskAssessment;
 }
@@ -72,6 +76,8 @@ export interface RouteOption {
   weatherUnavailable?: boolean;
   riskSegments?: { level: RiskLevel | null; geometry: LngLat[] }[];
   checkpointCount?: number;
+  fullWeatherCount?: number;
+  windOnlyCount?: number;
   truckRestriction?: boolean;
   noTravel: boolean;
   geometry: LngLat[];

@@ -165,7 +165,8 @@ class AnalysisTests(SimpleTestCase):
                 cache.clear()
                 with (patch("planner.analysis.geocode", side_effect=self.places()),
                       patch("planner.analysis.candidate_routes", side_effect=[[candidate], []]) as here,
-                      patch("planner.providers.urlopen", side_effect=failure)):
+                      patch("planner.providers.urlopen", side_effect=failure),
+                      patch("planner.analysis.wind_windows", return_value={})):
                     response = self.client.post("/api/route-analyses/", trip, content_type="application/json")
                 self.assertEqual(response.status_code, 200)
                 incomplete = response.json()
@@ -202,7 +203,8 @@ class AnalysisTests(SimpleTestCase):
 
         with (patch("planner.analysis.geocode", side_effect=self.places()),
               patch("planner.analysis.candidate_routes", side_effect=[[a, b], []]),
-              patch("planner.analysis.forecasts", side_effect=weather)):
+              patch("planner.analysis.forecasts", side_effect=weather),
+              patch("planner.analysis.wind_windows", return_value={})):
             result = analyze(self.trip(departure), departure)
         self.assertIsNone(result["recommendedRouteId"])
         self.assertEqual([r["weatherUnavailable"] for r in result["routes"]], [False, True])
@@ -249,6 +251,33 @@ class AnalysisTests(SimpleTestCase):
         trip = {**self.trip(departure), "demo": True}
         weather = corridor(analyze(trip, departure), departure)
         self.assertTrue(any(cell["hourly"][0] != cell["hourly"][48] for cell in weather["cells"]))
+
+    def test_wind_fallback_recovers_exact_checkpoints_without_ranking(self):
+        departure = datetime.now(timezone.utc) + timedelta(hours=1)
+        trip = self.trip(departure)
+        a = self.candidate([(38, -90), (38, -89.5), (38, -89)])
+        b = self.candidate([(38, -90), (38.3, -89.5), (38, -89)])
+
+        def nws(points):
+            return {point: [(departure, departure + timedelta(hours=2), 46 if point[1] > 38.2 else 20)]
+                    for point in points}
+
+        with (patch("planner.analysis.geocode", side_effect=self.places()),
+              patch("planner.analysis.candidate_routes", side_effect=[[a, b], []]),
+              patch("planner.analysis.forecasts", return_value={}),
+              patch("planner.analysis.wind_windows", side_effect=nws) as wind):
+            result = analyze({**trip, "cargoWeightLb": 30_001}, departure)
+        self.assertEqual(len(wind.call_args.args[0]), 4)
+        self.assertIsNone(result["recommendedRouteId"])
+        routes = {r["id"]: r for r in result["routes"]}
+        self.assertTrue(routes["B"]["noTravel"])
+        for route in routes.values():
+            self.assertIsNone(route["severeMiles"])
+            self.assertEqual(route["fullWeatherCount"], 0)
+            self.assertEqual(route["windOnlyCount"], 3)
+            self.assertTrue(all(segment["level"] is None for segment in route["riskSegments"]))
+            self.assertTrue(all(p["weather"]["rainInPerHr"] is None for p in route["checkpoints"]))
+        self.assertIn("NWS wind", " ".join(result["explanation"]["points"]))
 
     @staticmethod
     def candidate(coordinates):

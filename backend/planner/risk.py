@@ -27,8 +27,7 @@ def weather_at(forecast, instant):
     return {"windMph": wind, "rainInPerHr": (rain + showers) / 25.4, "snowInPerHr": snow / 2.54}
 
 
-def assess(reading, cargo):
-    wind, rain, snow = (reading[k] for k in ("windMph", "rainInPerHr", "snowInPerHr"))
+def wind_risk(wind, cargo):
     wind_level = bisect_right((25, 35, 45, 55), wind)
     wind_reason = f"{wind:.1f} mph sustained wind."
     if 45 <= wind < 55 and cargo > 30_000:
@@ -37,6 +36,18 @@ def assess(reading, cargo):
     elif 35 <= wind < 45 and cargo > 40_000:
         wind_level = 3
         wind_reason = "Wind from 35 to below 45 mph with cargo over 40,000 lb."
+    return wind_level, wind_reason
+
+
+def assess_wind(wind, cargo):
+    level, reason = wind_risk(wind, cargo)
+    return {"level": LEVELS[level], "factor": "wind", "reason": reason,
+            "decision": DECISIONS[level] if level else "Wind is below the moderate threshold"}
+
+
+def assess(reading, cargo):
+    wind, rain, snow = (reading[k] for k in ("windMph", "rainInPerHr", "snowInPerHr"))
+    wind_level, wind_reason = wind_risk(wind, cargo)
     level, factor, reason = max([
         (wind_level, "wind", wind_reason),
         (4 if rain > 1 else bisect_right((0.10, 0.25, 0.50), rain), "rain", f"{rain:.2f} in/hr rain."),

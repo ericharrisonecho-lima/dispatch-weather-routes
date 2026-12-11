@@ -1,15 +1,15 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from math import ceil, floor
 
 from django.core.cache import cache
 
 from .demo import demo_forecasts, demo_plan
-from .nws import wind_forecasts
+from .nws import wind_at, wind_forecasts, wind_windows
 
 from .providers import PlannerFailure, candidate_routes, forecasts, geocode, weather_point
-from .risk import LEVELS, assess, exposure, weather_at
+from .risk import LEVELS, assess, assess_wind, exposure, weather_at
 from .route import METERS_PER_MILE, Route, distance
 
 
@@ -127,26 +127,57 @@ def analyze(trip, departure):
         return data.get(weather_point(point), {}).get("timezone") or "UTC"
 
     cargo = trip["cargoWeightLb"]
-    options, ranks = [], {}
-    for i, (route, samples) in enumerate(zip(routes, sampled)):
+    checkpoints_by_route = []
+    fallback_by_route = []
+    for i, samples in enumerate(sampled):
         route_id = chr(65 + i)
-        checkpoints = []
+        checkpoints, missing = [], []
         for j, (point, seconds, mile) in enumerate(samples):
             instant = departure + timedelta(seconds=seconds)
+            checkpoint = {
+                "id": f"{route_id}-{j}", "mile": mile, "coordinates": point,
+                "arrivalAt": instant.isoformat(), "timeZone": zone(point), "cargoWeightLb": cargo,
+            }
             try:
                 reading = weather_at(data[weather_point(point)], instant)
             except (PlannerFailure, KeyError, TypeError, ValueError, IndexError):
-                continue
-            checkpoints.append({
-                "id": f"{route_id}-{j}", "mile": mile, "coordinates": point,
-                "arrivalAt": instant.isoformat(), "timeZone": zone(point), "weather": reading,
-                "cargoWeightLb": cargo, "assessment": assess(reading, cargo),
-            })
+                missing.append((checkpoint, instant))
+            else:
+                checkpoints.append({**checkpoint, "weather": reading, "assessment": assess(reading, cargo)})
+        checkpoints_by_route.append(checkpoints)
+        # Select exact checkpoints across the route, with shared endpoints deduplicated.
+        anchors = {}
+        if missing and not simulated and last_arrival <= datetime.now(timezone.utc) + timedelta(days=7):
+            for fraction in (0, 0.25, 0.5, 0.75, 1):
+                waypoint, instant = missing[round(fraction * (len(missing) - 1))]
+                lng, lat = waypoint["coordinates"]
+                if -125 <= lng <= -66 and 24 <= lat <= 50:
+                    anchors[waypoint["id"]] = (waypoint, instant)
+        fallback_by_route.append(anchors.values())
+
+    anchors = list(dict.fromkeys(
+        weather_point(checkpoint["coordinates"])
+        for fallback in fallback_by_route for checkpoint, _ in fallback
+    ))[:12]
+    windows = wind_windows(anchors) if anchors else {}
+
+    options, ranks = [], {}
+    for i, (route, samples, full, fallback) in enumerate(zip(routes, sampled, checkpoints_by_route, fallback_by_route)):
+        route_id = chr(65 + i)
+        wind_only = []
+        for checkpoint, instant in fallback:
+            speed = wind_at(windows.get(weather_point(checkpoint["coordinates"]), ()), instant)
+            if speed is not None:
+                wind_only.append({
+                    **checkpoint, "source": "nws_wind", "assessment": assess_wind(speed, cargo),
+                    "weather": {"windMph": speed, "rainInPerHr": None, "snowInPerHr": None},
+                })
+        checkpoints = sorted([*full, *wind_only], key=lambda point: point["mile"])
         miles = route.meters[-1] / METERS_PER_MILE
-        incomplete = len(checkpoints) != len(samples)
+        incomplete = len(full) != len(samples)
         no_travel = route.restricted or any(p["assessment"]["level"] == "no_travel" for p in checkpoints)
-        metrics = None if incomplete else ranking_key(exposure(checkpoints), miles, route.seconds[-1], route_id)
-        worst = max(checkpoints, key=lambda p: LEVELS.index(p["assessment"]["level"]), default=None)
+        metrics = None if incomplete else ranking_key(exposure(full), miles, route.seconds[-1], route_id)
+        worst = max(full, key=lambda p: LEVELS.index(p["assessment"]["level"]), default=None)
         ranks[route_id] = (no_travel, incomplete, *(metrics or (0, 0, 0, route.seconds[-1], route_id)))
         options.append({
             **road_option(route, i, departure, zone(samples[-1][0])),
@@ -154,8 +185,9 @@ def analyze(trip, departure):
             "highMiles": round(metrics[1], 2) if metrics else None,
             "averageRisk": round(metrics[2], 2) if metrics else None,
             "weatherUnavailable": incomplete, "checkpointCount": len(samples),
+            "fullWeatherCount": len(full), "windOnlyCount": len(wind_only),
             "noTravel": no_travel,
-            "riskSegments": route.risk_segments(samples, checkpoints),
+            "riskSegments": route.risk_segments(samples, full),
             "checkpoints": checkpoints, "highestRiskCheckpointMile": worst["mile"] if worst else None,
         })
     options.sort(key=lambda route: ranks[route["id"]])
@@ -185,7 +217,8 @@ def analyze(trip, departure):
             notes.append(f"Route {option['id']} has a critical truck routing notice from HERE.")
         elif option["noTravel"]:
             checkpoint = next(p for p in option["checkpoints"] if p["assessment"]["level"] == "no_travel")
-            notes.append(f"Route {option['id']} has a No Travel checkpoint at mile {checkpoint['mile']:.1f}.")
+            source = " based on the NWS wind forecast" if checkpoint.get("source") == "nws_wind" else ""
+            notes.append(f"Route {option['id']} has a No Travel checkpoint at mile {checkpoint['mile']:.1f}{source}.")
     return {
         "trip": trip,
         "origin": {**origin, "timeZone": zone(sampled[0][0][0])},

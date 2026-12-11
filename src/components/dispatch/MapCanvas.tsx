@@ -241,7 +241,10 @@ function checkpointElement(
   const level = checkpoint.assessment.level;
   const el = document.createElement("button");
   el.type = "button";
-  el.setAttribute("aria-label", `Checkpoint mile ${checkpoint.mile}, ${RISK_LABEL[level]}`);
+  const mile = Math.round(checkpoint.mile * 10) / 10;
+  const label =
+    checkpoint.source === "nws_wind" ? `${RISK_LABEL[level]} wind risk only` : RISK_LABEL[level];
+  el.setAttribute("aria-label", `Checkpoint mile ${mile}, ${label}`);
   if (highest)
     el.setAttribute(
       "aria-label",
@@ -252,7 +255,9 @@ function checkpointElement(
     "flex size-5 cursor-pointer items-center justify-center rounded-full border-2 shadow-sm focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50",
     level === "no_travel"
       ? "border-no-travel bg-card text-no-travel"
-      : cn("border-card", RISK_SWATCH[level]),
+      : checkpoint.source === "nws_wind"
+        ? "border-muted-foreground bg-card"
+        : cn("border-card", RISK_SWATCH[level]),
     selected && "size-7 ring-3 ring-primary",
   );
   if (level === "no_travel") el.innerHTML = X_ICON;

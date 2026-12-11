@@ -7,7 +7,7 @@ from urllib.request import Request, urlopen
 
 from django.core.cache import cache
 
-from .risk import assess
+from .risk import assess_wind
 
 BASE_URL = "https://api.weather.gov"
 GRID_PATH = re.compile(r"https://api\.weather\.gov/gridpoints/[A-Z]{3}/-?\d+,-?\d+/forecast/hourly")
@@ -53,15 +53,20 @@ def _window(point):
         return []
 
 
+def wind_at(window, instant):
+    return next((mph for starts, ends, mph in window if starts <= instant < ends), None)
+
+
+def wind_windows(points):
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        return dict(zip(points, executor.map(_window, points)))
+
+
 def wind_forecasts(points, times, cargo):
     """Return only the wind component of dispatch risk using NWS hourly periods."""
-    with ThreadPoolExecutor(max_workers=12) as executor:
-        windows = list(executor.map(_window, points))
-
-    def level(window, instant):
-        speed = next((mph for starts, ends, mph in window if starts <= instant < ends), None)
-        if speed is None:
-            return None
-        return assess({"windMph": speed, "rainInPerHr": 0, "snowInPerHr": 0}, cargo)["level"]
-
-    return [[level(window, instant) for instant in times] for window in windows]
+    windows = wind_windows(points)
+    return [
+        [assess_wind(speed, cargo)["level"] if (speed := wind_at(windows[point], instant)) is not None else None
+         for instant in times]
+        for point in points
+    ]
